@@ -1,7 +1,7 @@
 """Create every test archive locally. No editor files, game data or external paths required."""
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import subprocess
 import sys
 import tempfile
@@ -109,7 +109,9 @@ class WorkspaceTests(ArchiveTest):
                            codes=["binder_name_layout"]), report["warnings"])
 
     def test_duplicate_and_unsafe_entries_are_rejected_even_when_unmapped(self):
-        for name in ("vfx\\vfxTemp0.avfx", "../escape", "/rooted", "C:/outside", "a/../b"):
+        drive_path = PureWindowsPath("C:", "/outside")
+        for name in ("vfx\\vfxTemp0.avfx", "../escape", "/rooted", str(drive_path), drive_path.as_posix(),
+                     "a/../b", r"a\..\b", r"\\server\share\file.avfx"):
             with self.subTest(name=name):
                 self.write_zip({**self.files, name: b"test"})
                 self.assertFalse(audit_package(self.path)["passed"])

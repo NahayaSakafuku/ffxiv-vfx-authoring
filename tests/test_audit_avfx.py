@@ -1,7 +1,7 @@
 """Exercise serialized AVFX data, including the writer's repeated row prefixes."""
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import struct
 import sys
 import unittest
@@ -248,8 +248,10 @@ class SnapshotTests(unittest.TestCase):
                          [("AVFX/Tex[0]", "vfx/a.atex"), ("AVFX/Emit[0]/SdNm[0]", "sound/fx.scd")])
 
     def test_padding_does_not_count_as_a_resource_terminator(self):
+        drive_path = PureWindowsPath("D:", "/file")
         for raw, reason in [(b"", "empty"), (b"tex", "unterminated"), (b"tex\0tail\0", "trailing"),
-                            (b"../tex\0", "path"), (b"D:/file\0", "path"), (b"\xff\0", "encoding")]:
+                            (b"../tex\0", "path"), (b"\xff\0", "encoding"),
+                            (bytes(drive_path) + b"\0", "path"), (drive_path.as_posix().encode() + b"\0", "path")]:
             for kind in ("texture", "sound"):
                 with self.subTest(kind=kind, raw=raw):
                     target = Node("Tex", raw) if kind == "texture" else container("Emit", [Node("SdNm", raw)])
