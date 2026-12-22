@@ -77,15 +77,17 @@ python -B "<skill-dir>/scripts/avfx_diff.py" "<job>/baseline.avfx" "<job>/candid
 
 保护路径按当前工程映射选择；整棵节点、单个字段与纹理/模型资源都可分别保护。保护一个发射器并不保护它引用的粒子、模型、纹理文件、共享父级或全局参数；要保持整层观感，需覆盖相关依赖。比较忽略不同 tag 的纯排序，但同 tag 的索引仍有意义；重排同类节点后应先核对映射。新增输出不会证明同一个索引仍代表同一视觉层。报告是语义差异，原始文件字节另做哈希。
 
-`--protect` 与 `--allow-change` 均未指定时，退出码 0 表示没有语义差异；有意修改后的差异会返回非零。仅指定保护路径时，退出码 0 只表示这些路径在两份文件中存在且保持不变，其他差异仍会列在报告中。
+未指定规则时，退出码 0 表示没有语义差异。仅指定 `--protect` 时，退出码 0 表示保护路径在两份文件中存在且保持不变，其他差异仍会列出。用 `old_sha256` 和 `new_sha256` 核对输入版本，即使叶字段相同，文件哈希仍可能因重排或填充不同而变化。
 
-需要“只能改指定字段”时使用 `--allow-change`，例如颜色差分：
+只改颜色时，把允许改值的每个 RGB 键数组指定给 `--allow-rgb`。
 
 ```powershell
-python -B "<skill-dir>/scripts/avfx_diff.py" "<job>/baseline.avfx" "<job>/candidate.avfx" --allow-change "/Ptcl[12]/Col[0]/RGB[0]/Keys[0]" --output-json "<job>/color-delta.json"
+python -B "<skill-dir>/scripts/avfx_diff.py" "<job>/baseline.avfx" "<job>/candidate.avfx" --allow-rgb "/Ptcl[12]/Col[0]/RGB[0]/Keys[0]" --output-json "<job>/color-delta.json"
 ```
 
-示例索引按当前视觉层替换；该参数可重复，使用精确序号子树，不支持通配符。指定后，任一范围外变化都会失败，允许路径需在至少一份输入中存在；与 `--protect` 同用时保护规则仍须满足。报告包含 `unexpected_changed_paths`。尽量允许具体 key 叶，不允许整个 Particle 来掩盖位置／Alpha／UV 等意外变化；新颜色值和 key 时间／插值仍需单独检查。
+示例索引按当前视觉层替换。`--allow-rgb` 要求两份文件都有该 `RGB` 曲线、唯一的 `KeyC` 和 `Keys`，键数与记录吻合且不变，逐键时间和插值不变，RGB 均为有限值。查看 `rgb_checks[].changed_keys` 核实调色值，未变化的文件也可能通过范围检查。工具不做色彩空间转换或 0–1 截断。
+
+需要放行其他字段的完整内容时用 `--allow-change`，路径须在至少一份输入中存在。两种允许规则均可重复，使用精确序号路径。规则以外的变化列入 `unexpected_changed_paths`。若另有 `--protect`，仍须满足保护要求。避免放行整个 Particle，以免掩盖被改动的位置、Alpha 或 UV。
 
 `scripts/avfx_binary.py` 是保留未知 payload 的 chunk 工具，不是完整 schema 或生成模板。需要代码编辑时可导入它，但先保证输入能够字节无损往返；手工写字段前阅读[原生结构资料](native-avfx.md)。
 

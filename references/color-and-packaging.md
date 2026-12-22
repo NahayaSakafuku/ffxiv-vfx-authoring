@@ -18,7 +18,7 @@
 
 保护：Pos／Rot／Scl、Alpha／Bri 时序、生命与相位、UV 速度、模型／纹理字节、发射关系、Binder、Scheduler／Timeline、声音及替换路径。使用明确的索引映射和允许变化字段表；不能仅检查节点数相同。
 
-可用 `avfx_diff.py --allow-change` 多次列出允许的精确子树，任何范围外的变化都失败，例如允许当前已确认粒子的 `/Ptcl[12]/Col[0]/RGB[0]/Keys[0]`。该索引只是语法示例；按当前视觉层选择。允许字段变化也不能证明新值正确，另行核对目标 RGB、有限值、键时间及其他不应改变的键分量。
+改既有 RGB 数值时，用 [`avfx_diff.py --allow-rgb`](validation-and-delivery.md#配套-python-工具) 逐条指定目标，例如 `/Ptcl[12]/Col[0]/RGB[0]/Keys[0]`。该索引仅示意语法。检查每个变色键的新旧 RGB，确认时间和插值未变。普通 `--allow-change` 会放行整段叶数据，包括其中的时间和插值。
 
 ## 共享贴图
 
