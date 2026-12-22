@@ -71,6 +71,7 @@ class Audit:
         self.special_references = Counter()
         self.emitter_summary = []
         self.timeline_summary = []
+        self.draw_particles = {}
         self.resources = []
 
     def issue(self, code, path, message, *, active=True, **details):
@@ -360,9 +361,18 @@ class Audit:
                             self.issue("uv_reference_bounds", cp + "/UvSN",
                                        "Texture UV index must be within actual UvSt nodes",
                                        active=active, value=index, target_count=uv_count)
+            model_particle = self.integer(particle, "PrVT", path) == 5
+            assigned = set()
             for j, data in enumerate(particle.all("Data")):
                 self.byte_refs(data, "MdNo", self.counts["Modl"],
                                f"{path}/Data[{j}]", "particle.model_list")
+                if model_particle:
+                    assigned.update(v for field in data.all("MdNo") for v in field.data if v != 255)
+            if model_particle and not assigned:
+                self.warnings.append(dict(code="model_unassigned", path=path,
+                    message="Model particle has no assigned MdNo. Check whether it is intended to draw"))
+            for model in assigned:
+                self.draw_particles.setdefault(model, []).append(i)
             simple_active = self.enabled(particle, "bSCt", path)
             simples = particle.all("Smpl")
             if simple_active and not simples:
@@ -383,7 +393,6 @@ class Audit:
     def extra_checks(self):
         """Known fixed records; optional/version-dependent semantics stay warnings."""
         self.curve_summary = dict(curves=0, keys=0, max_keys=0)
-        self.model_summary = []
         for path, node in walk(self.root):
             if node.get("KeyC") is None and node.get("Keys") is None:
                 continue
@@ -436,32 +445,62 @@ class Audit:
             if data and data.get("MNO"):
                 self.byte_refs(data,"MNO",self.counts["Modl"],path+"/Data","particle.light_model")
 
-        for i,model in enumerate(self.root.all("Modl")):
-            path=f"AVFX/Modl[{i}]"
-            buffers={tag:model.get(tag).data if model.get(tag) else b"" for tag in ["VDrw","VIdx","VEmt","VNum"]}
-            stride={"VDrw":36,"VIdx":6,"VEmt":28,"VNum":2}
-            counts={tag:len(blob)//stride[tag] for tag,blob in buffers.items()}
-            valid=True
-            for tag,blob in buffers.items():
-                if len(blob)%stride[tag]:
-                    valid=False
-                    self.issue("model_stride",path+"/"+tag,"Buffer is not a whole number of known records",bytes=len(blob),stride=stride[tag])
+    def models(self):
+        self.model_summary = []
+        strides = {"VDrw": 36, "VIdx": 6, "VEmt": 28, "VNum": 2}
+        for i, model in enumerate(self.root.all("Modl")):
+            path = f"AVFX/Modl[{i}]"
+            buffers = {}
+            valid = True
+            for tag, stride in strides.items():
+                fields = model.all(tag)
+                if len(fields) > 1:
+                    valid = False
+                    self.issue("duplicate_field", path + "/" + tag, "Expected one model buffer", occurrences=len(fields))
+                blob = fields[0].data if fields else b""
+                buffers[tag] = blob
+                if len(blob) % stride:
+                    valid = False
+                    self.issue("model_stride", path + "/" + tag, "Buffer is not a whole number of known records",
+                               bytes=len(blob), stride=stride)
+            drawn_by = self.draw_particles.get(i, [])
+            missing = [tag for tag in ("VDrw", "VIdx") if not buffers[tag]]
+            if drawn_by and missing:
+                self.issue("model_draw_buffers", path, "Model particles reference a model without draw geometry",
+                           missing=missing, particles=drawn_by)
             if not valid:
                 continue
-            indices=[v for tri in struct.iter_unpack("<3h",buffers["VIdx"]) for v in tri]
-            if any(not 0<=v<counts["VDrw"] for v in indices):
-                self.issue("model_triangle_bounds",path+"/VIdx","Triangle references vertices outside draw buffer")
-            positions=[struct.unpack_from("<4e",buffers["VDrw"],k) for k in range(0,len(buffers["VDrw"]),36)]
-            uvs=[struct.unpack_from("<8e",buffers["VDrw"],k+20) for k in range(0,len(buffers["VDrw"]),36)]
-            emissions=[r[:6] for r in struct.iter_unpack("<6f4B",buffers["VEmt"])]
-            if not all(math.isfinite(x) for rows in [positions,uvs,emissions] for row in rows for x in row):
-                self.issue("model_nonfinite",path,"Model position/UV/emission component is non-finite")
-            if counts["VEmt"]!=counts["VNum"]:
-                self.issue("model_emission_count",path,"Emission vertex and order counts differ",counts=counts)
-            numbers=[v[0] for v in struct.iter_unpack("<h",buffers["VNum"])]
-            if any(not 0<=v<counts["VEmt"] for v in numbers):
-                self.warnings.append(dict(code="model_emission_order",path=path+"/VNum",message="Emission order value is outside emission buffer; confirm native signed/index semantics"))
-            self.model_summary.append(dict(index=i,counts=counts))
+            counts = {tag: len(data) // strides[tag] for tag, data in buffers.items()}
+            vertices = struct.iter_unpack("<4e12x8e", buffers["VDrw"])
+            emissions = struct.iter_unpack("<6f4x", buffers["VEmt"])
+            if not all(math.isfinite(x) for rows in (vertices, emissions) for row in rows for x in row):
+                self.issue("model_nonfinite", path, "Model position/UV/emission component is non-finite")
+            if counts["VEmt"] != counts["VNum"]:
+                self.issue("model_emission_count", path, "Emission vertex and order counts differ", counts=counts)
+            if any(not 0 <= v < counts["VEmt"] for v, in struct.iter_unpack("<h", buffers["VNum"])):
+                self.warnings.append(dict(code="model_emission_order", path=path + "/VNum",
+                    message="Emission order value is outside emission buffer; confirm native signed/index semantics"))
+
+            invalid = degenerate = 0
+            for tri in struct.iter_unpack("<3h", buffers["VIdx"]):
+                if any(not 0 <= v < counts["VDrw"] for v in tri):
+                    invalid += 1
+                    continue
+                # Use the serialized half positions. Tiny but nonzero geometry is legitimate.
+                a, b, c = (struct.unpack_from("<3e", buffers["VDrw"], v * 36) for v in tri)
+                ux, uy, uz = (q - p for p, q in zip(a, b))
+                vx, vy, vz = (q - p for p, q in zip(a, c))
+                if uy * vz == uz * vy and uz * vx == ux * vz and ux * vy == uy * vx:
+                    degenerate += 1
+            if invalid:
+                self.issue("model_triangle_bounds", path + "/VIdx", "Triangle references vertices outside draw buffer",
+                           triangles=invalid)
+            if degenerate:
+                self.warnings.append(dict(code="model_degenerate_triangles", path=path + "/VIdx",
+                    message="Zero-area triangles in stored XYZ positions. Check the intended mesh and any morph targets",
+                    triangles=degenerate, total=counts["VIdx"]))
+            self.model_summary.append(dict(index=i, counts=counts, draw_particles=drawn_by,
+                                           degenerate_triangles=degenerate, invalid_triangles=invalid))
 
     def run(self):
         self.top_counts()
@@ -471,6 +510,7 @@ class Audit:
         self.emitters()
         self.particles()
         self.extra_checks()
+        self.models()
         return dict(passed=not self.errors, declared_counts=self.declared_counts,
                     actual_counts=self.counts, errors=self.errors, warnings=self.warnings,
                     checked_references=dict(sorted(self.stats.items())),

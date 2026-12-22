@@ -103,6 +103,55 @@ class BinderNameTests(unittest.TestCase):
             self.assertEqual([w["code"] for w in report["warnings"]], ["binder_name_lossy"])
 
 
+class ModelTests(unittest.TestCase):
+    @staticmethod
+    def particle(indices):
+        return container("Ptcl", [integer("PrVT", 5), container("Data", [Node("MdNo", indices)])])
+
+    @staticmethod
+    def model(height=1., indices=(0, 1, 2)):
+        xyz = [(0., 0., 0.), (1., 0., 0.), (2., height, 0.)]
+        vertices = b"".join(struct.pack("<4e28x", *p, 1.) for p in xyz)
+        return container("Modl", [Node("VDrw", vertices), Node("VIdx", struct.pack("<3h", *indices))])
+
+    def test_emission_only_buffer_does_not_supply_draw_geometry(self):
+        shape = container("Modl", [Node("VEmt", bytes(28)), Node("VNum", bytes(2))])
+        emitter = container("Emit", [container("Data", [integer("MdNo", 0)])])
+        self.assertTrue(audit(shape, emitter)["passed"])
+        particle = self.particle(bytes([1, 0, 255]))
+        report = audit(shape, self.model(), particle, self.particle(bytes([0])))
+        error, = report["errors"]
+        self.assertEqual(error["code"], "model_draw_buffers")
+        self.assertEqual(error["particles"], [0, 1])
+        self.assertEqual(error["missing"], ["VDrw", "VIdx"])
+        self.assertEqual(report["models"][1]["draw_particles"], [0])
+
+    def test_missing_or_duplicate_indices(self):
+        model = self.model()
+        model.children.append(model.get("VIdx"))
+        self.assertEqual(audit(model)["errors"][0]["code"], "duplicate_field")
+        report = audit(model.remove("VIdx"), self.particle(bytes([0])))
+        self.assertEqual(report["errors"][0]["missing"], ["VIdx"])
+        unassigned = audit(self.particle(bytes([255])))
+        self.assertTrue(unassigned["passed"])
+        self.assertEqual(unassigned["warnings"][0]["code"], "model_unassigned")
+
+    def test_degeneracy_is_measured_after_half_precision_rounding(self):
+        for height, count in [(1., 0), (2**-24, 0), (2**-26, 1), (0., 1)]:
+            with self.subTest(height=height):
+                report = audit(self.model(height), self.particle(bytes([0])))
+                self.assertTrue(report["passed"])
+                self.assertEqual(report["models"][0]["degenerate_triangles"], count)
+                self.assertEqual([w["code"] for w in report["warnings"]], ["model_degenerate_triangles"] * count)
+
+    def test_bad_signed_indices_never_select_a_vertex_from_the_end(self):
+        for value in (-1, 3):
+            report = audit(self.model(indices=(0, 1, value)))
+            self.assertEqual(report["errors"][0]["code"], "model_triangle_bounds")
+            self.assertEqual(report["models"][0]["invalid_triangles"], 1)
+            self.assertEqual(report["models"][0]["degenerate_triangles"], 0)
+
+
 class SnapshotTests(unittest.TestCase):
     def test_audit_never_reopens_the_file_to_parse_it(self):
         raw = container("AVFX", [integer(key, 0) for key in GROUPS]).to_bytes()

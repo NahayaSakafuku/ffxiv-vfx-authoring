@@ -133,6 +133,8 @@ UV 原点需要结合最终模型缓冲和 `UvSt` 的取样变换理解；源软
 
 绘制模型必须有有效 VDrw/VIdx；仅用作发射形状的模型可以没有绘制缓冲。检查最终编码后的有限值、三角形索引及退化面积，不把“存在 VEmt”当作可绘制证明。
 
+`audit_avfx.py` 从 `PrVT=5` 的 `Data/MdNo` 反查绘制用途。`models[].draw_particles` 给出引用它的粒子序号，未推断这些粒子是否会被触发。已指向模型却缺少顶点或索引时报告 `model_draw_buffers`，仅有未分配值时提示 `model_unassigned`。`degenerate_triangles` 按写入后的半精度 XYZ 统计零面积面。出现警告时，检查缩放、量化、重复索引和形变目标。极小但仍有面积的面不会按任意尺寸阈值被剔除。
+
 Simple 重要项：`CCnt` 槽位、`CrIL` 内部寿命、`CrI/CrIR/CrIC` 新生节奏、`bCrN` 死后更新、`bBnP` 绑定父级、`IJMN/VBMN` 模型、`CrAX/Y/Z` 出生区域、`SBX/SBY/SEX/SEY` 起终尺寸。已知颜色数组 `Cols` 为四个 RGBA（16 byte），`Frms` 为四个 int16（8 byte）。启用 Simple 时核对对应固定数组、帧序和正图集行列；对本任务之外的原生罕见布局先诊断，不武断替换。
 
 Simple 的 UV interval/loop 标签不足以证明实际每一格的播放时序。模型采样顺序也不由字段名保证随机。使用可视隔离样本确认；需要确定分布时可采用已验证的随机出生区域或独立中心，但不把某个项目的数值作为默认。
