@@ -1,0 +1,4 @@
+interface:
+  display_name: "FF14 特效制作"
+  short_description: "制作、移植与调试 FF14 原生特效，支持 VFXEditor 预览和实机迭代"
+  default_prompt: "使用 $ffxiv-vfx-authoring，按本轮参考和已认可的视觉层制作 FF14 特效，交付指定格式，核对运动、资源与绑定并说明实测范围。"
