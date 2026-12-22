@@ -23,6 +23,7 @@
 | 图案变色块/白方块/不透明烟片 | 运行时资源、解码RGBA、图集UV、TC1颜色与Alpha组合、混合、HDR叠加 | 按[材质排查](texture-and-material-debugging.md) 做单层对照；路径、UV和组合运算分别取证 |
 | 本机正常，Lightless 仅一个方向缺效果 | 接收端是否请求远端分支、Penumbra 是否报加载失败、发送端当前职业及全职业是否记录 AVFX 和依赖 | 先查对应施法者的同步映射；必要时临时本机触发，撤包后双向复测，见 [双端排查示例](lightless-sync-case.md) |
 | 无显示 | 时间轴/发射链接、启用、绑定、寿命、Alpha、模型引用、裁面、UV、深度 | 使用已工作的同类模板和少量单层可见样本 |
+| 前段正常，第 33 行起整组缺失 | 各轴 `TICn` 和末个 `Item` 的实际行数，含禁用行 | 对照[时间轴启动标记与拆轴](native-avfx.md#timeline-与-binder-引用)，验证 Scheduler 入口、Clip 和原时序 |
 | Camera 整组无显示，AVFX／贴图已有请求且无异常 | 有符号 Camera 距离、镜头前后方向、平面朝向、裁剪范围、实际事件行 Binder | 按[Camera 空间排查](binding-and-space.md) 对照原生 Camera 样本，只改变有依据的距离／方向字段 |
 | 地面层只在平台外可见 | 物理平面、旋转、绑定、负偏移、软粒子与SPFR | 对该层分别验证高度和渲染路径，保护其他层 |
 | 走动后留在出生点 | 早创建管理器缓存、父影响、内部bBnP/局部标志 | 确定是要残留还是跟随；新生有限世界快照可实现自然残留 |
@@ -54,7 +55,7 @@ python -B "<skill-dir>/scripts/audit_avfx.py" --self-test --output-json "<job>/c
 python -B "<skill-dir>/scripts/audit_avfx.py" "<job>/effect.avfx" --strict-disabled --output-json "<job>/audit.json"
 ```
 
-审计适用于已知原生结构，含兼容计数策略、引用、空音效、曲线与模型等检查；不是全面引擎验证器。报告分别给出根组 `count_profile`、曲线 `curve_profile`、单发射器 `emitter_profile` 的证据范围；三者分别检查，不把 127 当作每种计数的共同上限。曲线检查声明／实际记录，创建行按最后逻辑表检查且不累加前缀。边界、混合行、禁用行与降低声明的合成控制可通过 `--self-test` 重跑；它们不执行原生游戏。
+审计覆盖已知布局的计数、引用、空音效、曲线与模型。报告分别给出根组 `count_profile`、曲线 `curve_profile`、发射器 `emitter_profile` 和时间轴 `timeline_profile` 的证据范围。在每份文件的 `timelines` 中对照各轴声明与实际行数、Clip 数。如果出现 `native_timeline_item_capacity`，请先定位具体的轴。边界、混合行、禁用行与降低声明的合成控制可通过 `--self-test` 重跑，无需游戏。
 
 当前审计未完整模拟 `IPbL`／Override 的实例变速、后代清理和活跃名额释放。涉及概率循环或残留时，按[生命周期资料](random-and-lifecycle.md)补充目标链路核对；结构 PASS 不能证明下一轮可重触发。
 

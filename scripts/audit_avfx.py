@@ -1,7 +1,7 @@
 """Read-only AVFX structural/reference inspection; standard Python only.
 
 This checks known editor layouts and separately scoped native limits for root
-groups, curve keys, and each emitter's combined child rows. It is not native execution, complete AVFX
+groups, curve keys, timeline items and combined emitter rows. It is not native execution, a complete AVFX
 schema validator, asset resolver, or visual/stability proof. Defaults preserve
 unknown negative special codes as warnings. Dormant references are warnings
 unless --strict-disabled is requested. --no-sound is an optional user policy.
@@ -36,6 +36,13 @@ EMITTER_EVIDENCE = {
     "conservative_gate": "Per-emitter PrCn + EmCn and actual logical rows <=64, including disabled row positions; do not sum cumulative table prefixes",
     "version_scope": "Conservative gate based on the observed Point creation path. Recheck other native layouts.",
 }
+TIMELINE_CAPACITY = 32
+TIMELINE_EVIDENCE = {
+    "observed_exe_sha256": None,
+    "reason": "An observed client tracked item starts with a 32-bit mask per timeline",
+    "conservative_gate": "Per timeline, TICn and final Item rows must each fit 0..32, including disabled rows",
+    "version_scope": "Observed start-mask implementation only. Recheck other clients. This is not a file-wide limit.",
+}
 
 class Audit:
     def __init__(self, root: Node, strict_disabled: bool = False, no_sound: bool = False):
@@ -49,6 +56,7 @@ class Audit:
         self.declared_counts = {}
         self.special_references = Counter()
         self.emitter_summary = []
+        self.timeline_summary = []
 
     def issue(self, code, path, message, *, active=True, **details):
         issue = dict(code=code, path=path, message=message, active=active, **details)
@@ -161,10 +169,24 @@ class Audit:
     def timelines(self):
         for i, timeline in enumerate(self.root.all("TmLn")):
             path = f"AVFX/TmLn[{i}]"
-            # Binder -2 is present in the user's known-working native samples.
+            tables = timeline.all("Item")
+            declared = self.integer(timeline, "TICn", path, required=bool(tables))
+            actual = len(self.rows(tables[-1], "bEna", path)) if tables else 0
+            clips = len(timeline.all("Clip"))
+            clip_count = self.integer(timeline, "CpCn", path, required=bool(clips))
+            self.timeline_summary.append(dict(index=i, declared_rows=declared, actual_rows=actual,
+                                              declared_clips=clip_count, actual_clips=clips))
+            if (declared is not None and not 0 <= declared <= TIMELINE_CAPACITY) or actual > TIMELINE_CAPACITY:
+                self.issue("native_timeline_item_capacity", path,
+                           "Timeline start bits can repeat after row 32. Split items and update Scheduler links",
+                           declared=declared, actual=actual, capacity=TIMELINE_CAPACITY)
+            if clip_count is not None and clip_count != clips:
+                self.issue("clip_count_mismatch", path + "/CpCn", "CpCn differs from actual Clip nodes",
+                           declared=clip_count, actual=clips)
+            # Binder -2 is present in known-working native samples.
             self.scalar_ref(timeline, "BnNo", self.counts["Bind"], path,
                             "timeline.binder", negative_special=(-2,))
-            for j, table in enumerate(timeline.all("Item")):
+            for j, table in enumerate(tables):
                 for k, row in enumerate(self.rows(table, "bEna", path)):
                     rp = f"{path}/Item[{j}]/row[{k}]"
                     active = self.enabled(row, "bEna", rp)
@@ -174,7 +196,7 @@ class Audit:
                         self.scalar_ref(row, field, self.counts[group], rp,
                                         "timeline." + kind, active=active,
                                         negative_special=(-2,) if group == "Bind" else ())
-                    self.scalar_ref(row, "ClNo", len(timeline.all("Clip")), rp,
+                    self.scalar_ref(row, "ClNo", clips, rp,
                                     "timeline.clip", active=active)
 
     def emitters(self):
@@ -387,7 +409,8 @@ class Audit:
                     checked_references=dict(sorted(self.stats.items())),
                     special_references=dict(self.special_references),
                     strict_disabled=self.strict_disabled, no_sound_policy=self.no_sound,
-                    curves=self.curve_summary, emitters=self.emitter_summary, models=self.model_summary)
+                    curves=self.curve_summary, timelines=self.timeline_summary,
+                    emitters=self.emitter_summary, models=self.model_summary)
 
 
 def audit_file(path, strict_disabled=False, no_sound=False):
@@ -457,6 +480,22 @@ def self_test():
     check("curve_native_overflow_128",lambda n:curve_keys(n,128),"native_curve_key_capacity")
     check("curve_native_hang_217",lambda n:curve_keys(n,217),"native_curve_key_capacity")
     check("curve_lowered_declaration_still_unsafe",lambda n:curve_keys(n,128,1),"native_curve_key_capacity")
+    def add_timeline(n, count, declared=None, disabled=False):
+        timeline = container("TmLn", [integer("TICn", count if declared is None else declared)])
+        rows = []
+        for _ in range(count):
+            rows.extend([integer("bEna", int(not disabled)), integer("EmNo", 0)])
+            timeline.children.append(container("Item", rows.copy()))
+        n.children.append(timeline)
+        sync(n)
+        return timeline
+    check("timeline_boundary_32", lambda n: add_timeline(n, 32))
+    check("timeline_separate_budgets", lambda n: (add_timeline(n, 32), add_timeline(n, 1)))
+    check("timeline_overflow_33", lambda n: add_timeline(n, 33), "native_timeline_item_capacity")
+    check("timeline_disabled_slots", lambda n: add_timeline(n, 33, disabled=True), "native_timeline_item_capacity")
+    check("timeline_lowered_declaration", lambda n: add_timeline(n, 33, 1), "native_timeline_item_capacity")
+    check("timeline_inflated_declaration", lambda n: add_timeline(n, 1, 33), "native_timeline_item_capacity")
+    check("timeline_clip_count", lambda n: add_timeline(n, 1).put(integer("CpCn", 1)), "clip_count_mismatch")
     def child_rows(n,particles,emitters,declared=None,disabled=False):
         e=n.all("Emit")[0]
         e.put(integer("PrCn",particles if declared is None else declared[0]))
@@ -501,6 +540,7 @@ def main():
                 same=same or args.output_json.samefile(source)
             if same:parser.error("report output must not overwrite an AVFX input")
     report=dict(count_profile=COUNT_EVIDENCE, curve_profile=CURVE_EVIDENCE, emitter_profile=EMITTER_EVIDENCE,
+        timeline_profile=TIMELINE_EVIDENCE,
         scope="Known static structures/references only; no resource resolution, native execution, Spawn, GPU or visual/stability proof",
         files=[audit_file(p,args.strict_disabled,args.no_sound) for p in args.files])
     if args.self_test:report["controls"]=self_test()
