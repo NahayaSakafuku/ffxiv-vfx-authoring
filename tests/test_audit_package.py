@@ -98,6 +98,16 @@ class WorkspaceTests(ArchiveTest):
         report = audit_package(self.path)
         self.assertCountEqual([e["code"] for e in report["errors"]], ["missing_member", "avfx_audit"])
 
+    def test_embedded_warnings_reach_the_archive_summary(self):
+        counts = [integer(key, int(tag == "Bind")) for key, tag in GROUPS.items()]
+        props = container("PrpS", [Node("Name", b"null\0")])
+        self.files["VFX/VfxTemp0.avfx"] = container("AVFX", counts + [container("Bind", [props])]).to_bytes()
+        self.write_zip(self.files)
+        report = audit_package(self.path)
+        self.assertTrue(report["passed"])
+        self.assertIn(dict(code="avfx_warnings", member="VFX/VfxTemp0.avfx", count=1,
+                           codes=["binder_name_layout"]), report["warnings"])
+
     def test_duplicate_and_unsafe_entries_are_rejected_even_when_unmapped(self):
         for name in ("vfx\\vfxTemp0.avfx", "../escape", "/rooted", "C:/outside", "a/../b"):
             with self.subTest(name=name):
@@ -111,6 +121,14 @@ class WorkspaceTests(ArchiveTest):
         self.assertFalse(report["passed"])
         self.assertFalse(report["crc_checked"])
         self.assertIn("CRC", report["errors"][0]["message"])
+
+    def test_directory_entries_must_not_hide_unchecked_content(self):
+        self.write_zip({**self.files, "VFX/": b""})
+        self.assertTrue(audit_package(self.path)["crc_checked"])
+        self.write_zip({**self.files, "VFX/": b"unexpected"})
+        report = audit_package(self.path)
+        self.assertFalse(report["passed"])
+        self.assertFalse(report["crc_checked"])
 
     def test_rejects_invalid_metadata_without_opening_doc_paths(self):
         for meta in (b'{"Docs": [], "Docs": []}', {"Docs": "{}"}, {"Docs": [None]},
@@ -253,6 +271,17 @@ class PmpTests(ArchiveTest):
         self.content["default_mod.json"] = self.base
         self.write_pmp(4, [])
         self.assertFalse(audit_package(self.path)["passed"])
+
+    def test_bad_numbers_and_unicode_still_produce_a_readable_failure_report(self):
+        for bad in (b'{"FileVersion":4.0,"DefaultData":{}}',
+                    b'{"FileVersion":4,"DefaultData":{},"Identifier":1e1000}',
+                    br'{"FileVersion":4,"DefaultData":{},"Identifier":"\ud800"}'):
+            with self.subTest(bad=bad):
+                self.write_zip({"meta.json": bad})
+                result = self.cli()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(json.loads(result.stdout)["errors"][0]["code"], "package_error")
 
     def test_ambiguous_and_traversing_mappings_are_rejected(self):
         for files in ({"vfx/a": "a", "VFX/a": "b"}, {"../tex": "data"}, {"vfx/a": "..\\bad"}):

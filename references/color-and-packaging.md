@@ -49,6 +49,7 @@ python -B scripts/audit_package.py effect.pmp --expect "vfx/example/shine.avfx" 
 |---|---|
 | `missing_member`、`no_active_mapping` | 前者是映射指向的包内文件缺失，后者是指定游戏路径没有可比对的映射。分别查包内相对路径和游戏路径 |
 | `unmapped_avfx` | 包内有文件但没有映射。核对是否只是保留的工作稿，需触发时检查入口 |
+| `avfx_warnings` | 一份内嵌 AVFX 带有警告。按 `member` 找到 `avfx` 中的同名文件，再看具体字段和原始提示 |
 | `external_resource` | 未找到贴图或音效的包内直连映射。按原版资源、外部依赖包或 FileSwaps 核实来源 |
 | `conditional_resource`、`overlapping_mappings` | 依赖只出现在选项中，或多个可能同时生效的映射指向不同字节。核对实际组合和覆盖顺序 |
 

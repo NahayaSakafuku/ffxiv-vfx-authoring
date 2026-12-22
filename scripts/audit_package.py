@@ -10,8 +10,10 @@ from collections import defaultdict
 import hashlib
 from itertools import product
 import json
+from lzma import LZMAError
 from math import prod
 from pathlib import Path
+import struct
 import sys
 import zipfile
 import zlib
@@ -41,7 +43,11 @@ def unique_object(pairs):
 def read_json(text):
     def invalid_constant(value):
         raise ValueError(f"Invalid JSON number: {value}")
-    return json.loads(text, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    obj = json.loads(text, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    # Even valid JSON tokens can decode to infinity (1e1000) or a lone
+    # surrogate. Reject them before a field makes the UTF-8 report unwritable.
+    json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return obj
 
 
 def require(value, expected, location):
@@ -68,12 +74,16 @@ class Package:
         for info in archive.infolist():
             name = info.orig_filename
             if info.is_dir():
+                if info.file_size:
+                    raise ValueError(f"ZIP directory contains file data: {name}")
                 name = name[:-1]
             key = relative(name).casefold()
             if key in seen:
                 raise ValueError(f"Duplicate ZIP path: {name}")
             seen.add(key)
-            if not info.is_dir():
+            if info.is_dir():
+                archive.read(info)  # Validate the header and CRC of an empty directory too.
+            else:
                 self.entries[key] = info
 
     def metadata(self, name):
@@ -151,6 +161,8 @@ class Package:
     def pmp(self):
         meta = self.metadata("meta.json")
         version = meta.get("FileVersion")
+        if type(version) is not int:
+            raise ValueError("meta.json FileVersion must be an integer")
         self.report.update(format="pmp", file_version=version, identifier=meta.get("Identifier"),
                            groups=[], file_swaps=[], manipulation_count=0)
         split_groups = sorted(k for k in self.entries if "/" not in k and k.startswith("group_") and k.endswith(".json"))
@@ -241,6 +253,9 @@ class Package:
         for item in self.avfx.values():
             if not item["passed"]:
                 self.report["errors"].append(dict(code="avfx_audit", member=item["path"]))
+            if item["warnings"]:
+                self.report["warnings"].append(dict(code="avfx_warnings", member=item["path"],
+                    count=len(item["warnings"]), codes=sorted({w["code"] for w in item["warnings"]})))
 
     def expect(self, game_path, source):
         key = relative(game_path).casefold()
@@ -320,7 +335,7 @@ def audit_package(path, expectations=(), *, check_options=False, external=(), ma
                 package.check_options(external, max_combinations)
             for game_path, source in expectations:
                 package.expect(game_path, source)
-    except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error) as exc:
+    except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error, LZMAError, struct.error) as exc:
         report["errors"].append(dict(code="package_error", message=str(exc)))
     report["passed"] = not report["errors"]
     return report
