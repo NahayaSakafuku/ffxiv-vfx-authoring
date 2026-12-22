@@ -3,6 +3,13 @@ import math
 import struct
 
 
+COORDINATES = {
+    0: "InitialPosition", 1: "InitialPosition_WithOptions", 2: "AllAlways", 3: "AllInitial",
+    4: "AllAlways_NoPosition", 5: "AllInitial_NoPosition", 6: "None", 7: "WithOptions_NoPosition",
+}
+COLORS = {0: "None", 1: "Initial", 2: "Always"}
+
+
 def field(node, tag, fmt="i"):
     """Never turn an absent, ambiguous or unreadable setting into a numeric zero."""
     matches = node.all(tag)
@@ -52,8 +59,8 @@ def describe_emitter(emitter, particles, children, targets):
     for group, table in (("Ptcl", particles), ("Emit", children)):
         for path, row in table.entries():
             values = {tag: field(row, tag) for tag in (
-                "bEnb", "TgtB", "CrPr", "CrTm", "CrCn", "StFr", "GenD", "bGD",
-                "PICd", "PICo", "ICbS", "ICbR", "ICbP", "IPbV", "IPbL", "bOvr", "OvrV", "OvrR")}
+                "bEnb", "TgtB", "CrPr", "CrTm", "CrCn", "StFr", "bStN", "GenD", "bGD",
+                "PICd", "PICo", "ICbS", "ICbR", "ICbP", "ICbB", "IPbV", "IPbL", "bOvr", "OvrV", "OvrR")}
             mode = {0: "periodic", 1: "birth", 2: "end"}.get(values["CrTm"]) if kind == 0 else None
             count_source = None
             if mode:
@@ -61,6 +68,7 @@ def describe_emitter(emitter, particles, children, targets):
             idx = values["TgtB"]
             target = targets[group][idx] if idx is not None and 0 <= idx < len(targets[group]) else None
             report["links"].append(dict(path=path, target_group=group, mode=mode, count_source=count_source,
+                coordinate_mode=COORDINATES.get(values["PICd"]), color_mode=COLORS.get(values["PICo"]),
                 fields=values, target_life=life(target) if target else None,
                 RBDT=field(target, "RBDT") if target else None))
     return report

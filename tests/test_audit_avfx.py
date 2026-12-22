@@ -108,7 +108,7 @@ class EmissionTests(unittest.TestCase):
     def test_explanation_uses_final_mixed_rows_and_the_correct_life(self):
         disabled = [integer("bEnb", 0), integer("TgtB", -1), integer("CrTm", 1)]
         particle = [integer("bEnb", 1), integer("TgtB", 0), integer("CrTm", 0), integer("CrCn", 0),
-                    integer("CrPr", 100), integer("PICd", 3), integer("IPbV", 0), integer("GenD", 7)]
+                    integer("CrPr", 100), integer("PICd", 3), integer("PICo", 0), integer("IPbV", 0), integer("GenD", 7)]
         child = [integer("bEnb", 1), integer("TgtB", 1), integer("CrTm", 2), integer("CrCn", 1),
                  integer("bOvr", 1), integer("OvrV", 36)]
         data = struct.pack("<hHfff", 0, 1, 9., 8., 1.) + struct.pack("<hHfff", 2, 1, 0., 0., 0.)
@@ -130,6 +130,9 @@ class EmissionTests(unittest.TestCase):
         self.assertEqual([x["count_source"] for x in (a, b, c)], ["CrCn", "CrC", "CrCn"])
         self.assertIsNone(a["target_life"])
         self.assertEqual((b["fields"]["PICd"], b["fields"]["GenD"], b["RBDT"]), (3, 7, 6))
+        self.assertEqual((b["coordinate_mode"], b["color_mode"]), ("AllInitial", "None"))
+        self.assertIsNone(a["coordinate_mode"])
+        self.assertIsNone(a["color_mode"])
         self.assertEqual(b["target_life"]["Val"], 18.)
         self.assertEqual(c["path"], "AVFX/Emit[0]/ItEm[0]/row[2]")
         self.assertEqual(c["fields"]["OvrV"], 36)
