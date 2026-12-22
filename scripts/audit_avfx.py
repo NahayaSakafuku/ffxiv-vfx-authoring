@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from copy import deepcopy
+from dataclasses import dataclass
 import hashlib,json,math,struct,sys
 from pathlib import Path
 from avfx_binary import Node, load, walk, container, integer, floating
@@ -43,6 +44,19 @@ TIMELINE_EVIDENCE = {
     "conservative_gate": "Per timeline, TICn and final Item rows must each fit 0..32, including disabled rows",
     "version_scope": "Observed start-mask implementation only. Recheck other clients. This is not a file-wide limit.",
 }
+
+
+@dataclass
+class LogicalTable:
+    declared: int | None
+    rows: list[Node]
+    path: str
+    offset: int
+
+    def entries(self):
+        for index, row in enumerate(self.rows, self.offset):
+            yield f"{self.path}/row[{index}]", row
+
 
 class Audit:
     def __init__(self, root: Node, strict_disabled: bool = False, no_sound: bool = False):
@@ -122,6 +136,8 @@ class Audit:
         """Cumulative Item/ItPr/ItEm tables contain flat, repeated scalar rows."""
         rows = []
         current = []
+        if table.children and table.children[0].tag != start:
+            self.issue("table_layout", path, "Known table does not start with its row delimiter", expected=start)
         for leaf in table.children or []:
             if leaf.tag == start and current:
                 rows.append(Node("row", children=current))
@@ -132,6 +148,38 @@ class Audit:
         if table.data and table.children is None:
             self.issue("table_layout", path, "Known item table was not parsed as AVFX chunks")
         return rows
+
+    def read_table(self, node, path, tag, delimiter, count_tag, prefix=()):
+        """Check each serialized prefix. Only the new rows in the last table are logical links."""
+        tables = node.all(tag)
+        count = self.integer(node, count_tag, path, None if tables else 0, required=bool(tables))
+        offset = len(prefix)
+        table_path = f"{path}/{tag}"
+        row_counts = []
+        previous = list(prefix)
+        for index, table in enumerate(tables):
+            current_path = f"{table_path}[{index}]"
+            current = self.rows(table, delimiter, current_path)
+            row_counts.append(len(current))
+            for k, (before, after) in enumerate(zip(previous, current)):
+                # Ignore alignment bytes, compare the fields of every repeated row.
+                if [(v.tag, v.data) for v in before.children] != [(v.tag, v.data) for v in after.children]:
+                    self.issue("table_prefix_mismatch", f"{current_path}/row[{k}]",
+                               "A repeated row differs from the preceding cumulative table")
+                    break
+            previous = current
+
+        actual = len(previous) - offset
+        if count is not None:
+            if count < 0 or count != actual:
+                self.issue("nested_table_count", table_path, "Logical rows differ from declared count",
+                           declared=count, row_counts=row_counts, prefix=offset)
+            elif len(tables) != count or any(n != offset + i for i, n in enumerate(row_counts, 1)):
+                self.warnings.append(dict(code="table_prefix_shape", path=table_path,
+                    message="Table prefix layout differs from current editor canonical writer; validate with installed editor",
+                    row_counts=row_counts))
+        last_path = f"{table_path}[{len(tables)-1}]" if tables else table_path
+        return LogicalTable(count, previous[offset:], last_path, offset)
 
     def top_counts(self):
         for count_tag, node_tag in GROUPS.items():
@@ -158,20 +206,23 @@ class Audit:
     def schedulers(self):
         for i, scheduler in enumerate(self.root.all("Schd")):
             path = f"AVFX/Schd[{i}]"
-            for tag in ("Item", "Trgr"):
-                for j, table in enumerate(scheduler.all(tag)):
-                    for k, row in enumerate(self.rows(table, "bEna", path)):
-                        rp = f"{path}/{tag}[{j}]/row[{k}]"
-                        active = self.enabled(row, "bEna", rp, default=True)
-                        self.scalar_ref(row, "TlNo", self.counts["TmLn"], rp,
-                                        "scheduler.timeline", active=active)
+            items = self.read_table(scheduler, path, "Item", "bEna", "ItCn")
+            triggers = self.read_table(scheduler, path, "Trgr", "bEna", "TrCn", items.rows)
+            if scheduler.get("Trgr") and len(triggers.rows) != 12:
+                self.issue("scheduler_trigger_slots", triggers.path,
+                           "The checked editor reads the last 12 rows of Trgr as trigger slots",
+                           actual=len(triggers.rows), expected=12)
+            for table in (items, triggers):
+                for rp, row in table.entries():
+                    active = self.enabled(row, "bEna", rp, default=True)
+                    self.scalar_ref(row, "TlNo", self.counts["TmLn"], rp,
+                                    "scheduler.timeline", active=active)
 
     def timelines(self):
         for i, timeline in enumerate(self.root.all("TmLn")):
             path = f"AVFX/TmLn[{i}]"
-            tables = timeline.all("Item")
-            declared = self.integer(timeline, "TICn", path, required=bool(tables))
-            actual = len(self.rows(tables[-1], "bEna", path)) if tables else 0
+            items = self.read_table(timeline, path, "Item", "bEna", "TICn")
+            declared, actual = items.declared, len(items.rows)
             clips = len(timeline.all("Clip"))
             clip_count = self.integer(timeline, "CpCn", path, required=bool(clips))
             self.timeline_summary.append(dict(index=i, declared_rows=declared, actual_rows=actual,
@@ -186,18 +237,15 @@ class Audit:
             # Binder -2 is present in known-working native samples.
             self.scalar_ref(timeline, "BnNo", self.counts["Bind"], path,
                             "timeline.binder", negative_special=(-2,))
-            for j, table in enumerate(tables):
-                for k, row in enumerate(self.rows(table, "bEna", path)):
-                    rp = f"{path}/Item[{j}]/row[{k}]"
-                    active = self.enabled(row, "bEna", rp)
-                    for field, group, kind in (("EmNo", "Emit", "emitter"),
-                                               ("BdNo", "Bind", "binder"),
-                                               ("EfNo", "Efct", "effector")):
-                        self.scalar_ref(row, field, self.counts[group], rp,
-                                        "timeline." + kind, active=active,
-                                        negative_special=(-2,) if group == "Bind" else ())
-                    self.scalar_ref(row, "ClNo", clips, rp,
-                                    "timeline.clip", active=active)
+            for rp, row in items.entries():
+                active = self.enabled(row, "bEna", rp)
+                for field, group, kind in (("EmNo", "Emit", "emitter"),
+                                           ("BdNo", "Bind", "binder"),
+                                           ("EfNo", "Efct", "effector")):
+                    self.scalar_ref(row, field, self.counts[group], rp,
+                                    "timeline." + kind, active=active,
+                                    negative_special=(-2,) if group == "Bind" else ())
+                self.scalar_ref(row, "ClNo", clips, rp, "timeline.clip", active=active)
 
     def emitters(self):
         for i, emitter in enumerate(self.root.all("Emit")):
@@ -226,13 +274,10 @@ class Audit:
                 # Emitter/Data/MdNo is int32, unlike Particle/Data/MdNo.
                 self.scalar_ref(data, "MdNo", self.counts["Modl"],
                                 f"{path}/Data[{data_i}]", "emitter.model")
-            particle_count = self.integer(emitter, "PrCn", path, 0)
-            emitter_count = self.integer(emitter, "EmCn", path, 0)
-            # Count logical rows from the final tables, not every cumulative
-            # prefix. Disabled slots still shift all later counter addresses.
-            actual_particles = len(self.rows(emitter.all("ItPr")[-1], "bEnb", path)) if emitter.all("ItPr") else 0
-            actual_combined = len(self.rows(emitter.all("ItEm")[-1], "bEnb", path)) if emitter.all("ItEm") else actual_particles
-            actual_combined = max(actual_particles, actual_combined)
+            particles = self.read_table(emitter, path, "ItPr", "bEnb", "PrCn")
+            children = self.read_table(emitter, path, "ItEm", "bEnb", "EmCn", particles.rows)
+            particle_count, emitter_count = particles.declared, children.declared
+            actual_combined = len(particles.rows) + len(children.rows)
             declared_combined = (particle_count + emitter_count) if particle_count is not None and emitter_count is not None else None
             self.emitter_summary.append(dict(index=i, declared_particle_rows=particle_count,
                 declared_emitter_rows=emitter_count, declared_combined_rows=declared_combined,
@@ -241,18 +286,11 @@ class Audit:
                 self.issue("native_emitter_child_capacity", path,
                     "Conservative native gate: particle and emitter rows share 64 creation counters; split links across bounded parent groups",
                     declared_combined=declared_combined, actual_combined=actual_combined, capacity=64)
-            for tag in ("ItPr", "ItEm"):
-                for j, table in enumerate(emitter.all(tag)):
-                    for k, row in enumerate(self.rows(table, "bEnb", path)):
-                        rp = f"{path}/{tag}[{j}]/row[{k}]"
-                        active = self.enabled(row, "bEnb", rp)
-                        # ItEm contains the full particle prefix before emitter
-                        # rows, as VFXEditor AvfxEmitter.Read/WriteContents show.
-                        particle_row = tag == "ItPr" or k < (particle_count or 0)
-                        target = "Ptcl" if particle_row else "Emit"
-                        self.scalar_ref(row, "TgtB", self.counts[target], rp,
-                                        "emitter." + ("particle" if particle_row else "emitter"),
-                                        active=active)
+            for table, target, kind in ((particles, "Ptcl", "particle"), (children, "Emit", "emitter")):
+                for rp, row in table.entries():
+                    active = self.enabled(row, "bEnb", rp)
+                    self.scalar_ref(row, "TgtB", self.counts[target], rp,
+                                    "emitter." + kind, active=active)
 
     def particles(self):
         for i, particle in enumerate(self.root.all("Ptcl")):
@@ -324,29 +362,6 @@ class Audit:
                 self.issue("nonfinite_curve", path, "Curve key contains a non-finite component")
             if any(a[0] > b[0] for a,b in zip(records,records[1:])):
                 self.warnings.append(dict(code="curve_order", path=path, message="Curve key times decrease; inspect intended semantics in the target editor"))
-
-        # Native/editor writers serialize cumulative rows. Final declared counts
-        # are firm bounds; a noncanonical prefix shape is recorded as a warning.
-        for group, configs in {
-            "Schd": [("Item","bEna","ItCn",None),("Trgr","bEna","TrCn","ItCn")],
-            "TmLn": [("Item","bEna","TICn",None)],
-            "Emit": [("ItPr","bEnb","PrCn",None),("ItEm","bEnb","EmCn","PrCn")],
-        }.items():
-            for index, node in enumerate(self.root.all(group)):
-                path=f"AVFX/{group}[{index}]"
-                for tag, delimiter, count_tag, prefix_tag in configs:
-                    if node.get(count_tag) is None:
-                        continue
-                    count=self.integer(node,count_tag,path)
-                    prefix=self.integer(node,prefix_tag,path,0) if prefix_tag else 0
-                    if count is None or prefix is None:
-                        continue
-                    tables=node.all(tag)
-                    rowcounts=[len(self.rows(t,delimiter,path+"/"+tag)) for t in tables]
-                    if count < 0 or (rowcounts[-1]-prefix if rowcounts else 0) != count:
-                        self.issue("nested_table_count",path+"/"+tag,"Logical rows differ from declared count",declared=count,row_counts=rowcounts,prefix=prefix)
-                    elif rowcounts != list(range(prefix+1,prefix+count+1)):
-                        self.warnings.append(dict(code="table_prefix_shape",path=path+"/"+tag,message="Table prefix layout differs from current editor canonical writer; validate with installed editor",row_counts=rowcounts))
 
         for i, particle in enumerate(self.root.all("Ptcl")):
             path=f"AVFX/Ptcl[{i}]";active=self.enabled(particle,"bSCt",path)

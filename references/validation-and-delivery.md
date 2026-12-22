@@ -57,6 +57,8 @@ python -B "<skill-dir>/scripts/audit_avfx.py" "<job>/effect.avfx" --strict-disab
 
 审计覆盖已知布局的计数、引用、空音效、曲线与模型。报告分别给出根组 `count_profile`、曲线 `curve_profile`、发射器 `emitter_profile` 和时间轴 `timeline_profile` 的证据范围。在每份文件的 `timelines` 中对照各轴声明与实际行数、Clip 数。如果出现 `native_timeline_item_capacity`，请先定位具体的轴。边界、混合行、禁用行与降低声明的合成控制可通过 `--self-test` 重跑，无需游戏。
 
+读 `checked_references` 时，按末表的逻辑行理解引用次数。比如 1 条普通调度和 12 个禁用触发槽只计 1 条启用、12 条禁用。`Trgr` 中的普通项和 `ItEm` 中的粒子项只核对前缀，不重复计数。`table_prefix_mismatch` 表示副本字段不同，按报告中的容器序号和行号回查。`table_prefix_shape` 表示末表行数吻合但前缀分布与已知写法不同，先用目标编辑器核实。当前读者从存在的末个 `Trgr` 取最后 12 行，触发槽不符时检查 `scheduler_trigger_slots`。
+
 当前审计未完整模拟 `IPbL`／Override 的实例变速、后代清理和活跃名额释放。涉及概率循环或残留时，按[生命周期资料](random-and-lifecycle.md)补充目标链路核对；结构 PASS 不能证明下一轮可重触发。
 
 默认区分活动错误和休眠字段提示；`--strict-disabled` 将支持的休眠无效引用也视为错误。原生容量门槛独立于这个选项，因为禁用记录仍占索引位置，文件解析也可能早于播放。出现真实原生变体时调查报告，不盲目“修复”为脚本期望。只有任务需要完全无音效时才增加 `--no-sound`。
