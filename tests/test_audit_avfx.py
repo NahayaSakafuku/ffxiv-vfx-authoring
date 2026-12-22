@@ -1,10 +1,13 @@
 """Exercise serialized AVFX data, including the writer's repeated row prefixes."""
+import hashlib
 from pathlib import Path
+import struct
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from audit_avfx import Audit, GROUPS
+from audit_avfx import Audit, GROUPS, audit_bytes, audit_file
 from avfx_binary import Node, container, integer, parse_sequence
 
 
@@ -71,6 +74,60 @@ class TableTests(unittest.TestCase):
         self.assertTrue(report["passed"])
         self.assertEqual(report["checked_references"]["timeline.emitter.enabled"], 2)
         self.assertEqual([w["code"] for w in report["warnings"]], ["table_prefix_shape"])
+
+
+class SnapshotTests(unittest.TestCase):
+    def test_audit_never_reopens_the_file_to_parse_it(self):
+        raw = container("AVFX", [integer(key, 0) for key in GROUPS]).to_bytes()
+        with patch.object(Path, "read_bytes", side_effect=[raw, b"changed"]) as read:
+            report = audit_file("effect.avfx")
+        read.assert_called_once()
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["sha256"], hashlib.sha256(raw).hexdigest())
+
+    def test_malformed_bytes_still_have_an_identifiable_hash(self):
+        raw = Node("AVFX", b"bad").to_bytes()
+        result = audit_bytes(raw, "VFX/broken.avfx")
+        self.assertEqual(result["sha256"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(result["errors"][0]["code"], "parse_error")
+        self.assertFalse(result["passed"])
+
+    def test_unreadable_group_is_not_an_empty_container(self):
+        report = audit(Node("Emit", b"broken"))
+        self.assertEqual(report["errors"][0]["code"], "group_layout")
+
+    def test_resource_inventory_preserves_the_original_game_paths(self):
+        report = audit(Node("Tex", b"vfx/a.atex\0"),
+                       container("Emit", [Node("SdNm", b"sound/fx.scd\0"), integer("SdNo", 0)]))
+        self.assertTrue(report["passed"])
+        self.assertEqual([(r["path"], r["game_path"]) for r in report["resources"]],
+                         [("AVFX/Tex[0]", "vfx/a.atex"), ("AVFX/Emit[0]/SdNm[0]", "sound/fx.scd")])
+
+    def test_padding_does_not_count_as_a_resource_terminator(self):
+        for raw, reason in [(b"", "empty"), (b"tex", "unterminated"), (b"tex\0tail\0", "trailing"),
+                            (b"../tex\0", "path"), (b"D:/file\0", "path"), (b"\xff\0", "encoding")]:
+            for kind in ("texture", "sound"):
+                with self.subTest(kind=kind, raw=raw):
+                    target = Node("Tex", raw) if kind == "texture" else container("Emit", [Node("SdNm", raw)])
+                    report = audit(target)
+                    self.assertEqual(report["errors"][0]["code"], kind + "_resource_" + reason)
+                    self.assertEqual(report["resources"], [])
+
+    def test_fixed_clip_bytes_are_not_mistaken_for_another_curve(self):
+        payload = Node("Keys", bytes(156)).to_bytes()
+        self.assertEqual(len(payload), 164)
+        report = audit(container("TmLn", [integer("CpCn", 1), Node("Clip", payload)]))
+        self.assertEqual(report["curves"]["curves"], 0)
+        self.assertTrue(report["passed"])
+
+    def test_duplicate_curve_buffers_fail_and_unknown_interpolation_is_reported(self):
+        keys = Node("Keys", struct.pack("<hHfff", 0, 42, 0., 0., 1.))
+        curve = container("X", [integer("KeyC", 1), keys])
+        report = audit(container("Emit", [curve]))
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["warnings"][0]["code"], "curve_interpolation")
+        curve.children.append(keys)
+        self.assertEqual(audit(container("Emit", [curve]))["errors"][0]["code"], "duplicate_field")
 
 
 if __name__ == "__main__":

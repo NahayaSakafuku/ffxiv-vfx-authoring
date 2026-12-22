@@ -13,7 +13,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 import hashlib,json,math,struct,sys
 from pathlib import Path
-from avfx_binary import Node, load, walk, container, integer, floating
+from avfx_binary import Node, parse_avfx, walk, container, integer
 
 GROUPS = {"ScCn":"Schd", "TlCn":"TmLn", "EmCn":"Emit", "PrCn":"Ptcl", "EfCn":"Efct", "BdCn":"Bind", "TxCn":"Tex", "MdCn":"Modl"}
 TEXTURE_CHANNELS = ("TC1", "TC2", "TC3", "TC4", "TN", "TR", "TD", "TP")
@@ -71,6 +71,7 @@ class Audit:
         self.special_references = Counter()
         self.emitter_summary = []
         self.timeline_summary = []
+        self.resources = []
 
     def issue(self, code, path, message, *, active=True, **details):
         issue = dict(code=code, path=path, message=message, active=active, **details)
@@ -183,6 +184,12 @@ class Audit:
 
     def top_counts(self):
         for count_tag, node_tag in GROUPS.items():
+            for index, node in enumerate(self.root.all(node_tag)):
+                path = f"AVFX/{node_tag}[{index}]"
+                if node_tag == "Tex":
+                    self.resource(node.data, path, "texture")
+                elif node.data and node.children is None:
+                    self.issue("group_layout", path, "Known node payload did not parse as AVFX chunks")
             value = self.integer(self.root, count_tag, "AVFX", required=True)
             self.declared_counts[count_tag] = value
             if value is None:
@@ -202,6 +209,31 @@ class Audit:
                 self.issue("native_group_count", "AVFX/" + node_tag,
                            "Actual node count exceeds the native table range even though declared count was reduced",
                            declared=value, actual=actual)
+
+    def resource(self, raw, path, kind):
+        """Record file references only. Never resolve a game path on the host."""
+        name, terminator, trailing = raw.partition(b"\0")
+        if not name:
+            message = ("Omit the entire optional SdNm chunk to disable sound" if kind == "sound"
+                       else "Texture path is empty")
+            self.issue(kind + "_resource_empty", path, message, bytes=len(raw))
+            return
+        if not terminator:
+            self.issue(kind + "_resource_unterminated", path, "Expected a NUL inside the resource payload")
+            return
+        if trailing.strip(b"\0"):
+            self.issue(kind + "_resource_trailing", path, "Unexpected data after the first NUL")
+            return
+        try:
+            value = name.decode("utf-8")
+        except UnicodeDecodeError:
+            self.issue(kind + "_resource_encoding", path, "Expected a UTF-8 game path")
+            return
+        parts = value.replace("\\", "/").split("/")
+        if ":" in value or any(p in ("", ".", "..") for p in parts) or not value.isprintable():
+            self.issue(kind + "_resource_path", path, "Expected a relative game path without traversal")
+            return
+        self.resources.append(dict(kind=kind, path=path, game_path=value))
 
     def schedulers(self):
         for i, scheduler in enumerate(self.root.all("Schd")):
@@ -255,20 +287,12 @@ class Audit:
             for j, sound in enumerate(emitter.all("SdNm")):
                 sp = f"{path}/SdNm[{j}]"
                 self.stats["emitter.sound.assigned"] += 1
-                raw = sound.data
                 if self.no_sound:
                     self.issue("sound_policy", sp, "Sound resource is assigned although --no-sound was requested")
-                if not raw or not raw.split(b"\0", 1)[0]:
-                    self.issue("sound_resource_empty", sp,
-                               "Assigned empty SdNm creates a native resource pointer; remove the entire optional chunk to disable sound",
-                               bytes=len(raw))
-                elif not raw.endswith(b"\0"):
-                    self.issue("sound_resource_unterminated", sp,
-                               "Native sound resource strings must carry their NUL terminator inside the payload")
-            if self.no_sound:
-                sound_index = self.integer(emitter, "SdNo", path, -1)
-                if sound_index is not None and sound_index != -1:
-                    self.issue("sound_index_policy", path + "/SdNo", "--no-sound requires an absent or -1 sound index", value=sound_index)
+                self.resource(sound.data, sp, "sound")
+            sound_index = self.integer(emitter, "SdNo", path, -1)
+            if self.no_sound and sound_index is not None and sound_index != -1:
+                self.issue("sound_index_policy", path + "/SdNo", "--no-sound requires an absent or -1 sound index", value=sound_index)
             self.scalar_ref(emitter, "EfNo", self.counts["Efct"], path, "emitter.effector")
             for data_i, data in enumerate(emitter.all("Data")):
                 # Emitter/Data/MdNo is int32, unlike Particle/Data/MdNo.
@@ -344,7 +368,10 @@ class Audit:
             if node.get("KeyC") is None and node.get("Keys") is None:
                 continue
             declared = self.integer(node, "KeyC", path)
-            keys = node.get("Keys")
+            buffers = node.all("Keys")
+            if len(buffers) > 1:
+                self.issue("duplicate_field", path + "/Keys", "Expected one Keys buffer", occurrences=len(buffers))
+            keys = buffers[0] if buffers else None
             self.curve_summary["curves"] += 1
             actual = len(keys.data)//16 if keys is not None else None
             if actual is not None:
@@ -360,6 +387,10 @@ class Audit:
             self.curve_summary["keys"] += len(records)
             if not all(math.isfinite(v) for row in records for v in row[2:]):
                 self.issue("nonfinite_curve", path, "Curve key contains a non-finite component")
+            unknown = sorted({row[1] for row in records} - {0, 1, 2})
+            if unknown:
+                self.warnings.append(dict(code="curve_interpolation", path=path, values=unknown,
+                    message="Interpolation differs from known Spline/Linear/Step values; check the target schema"))
             if any(a[0] > b[0] for a,b in zip(records,records[1:])):
                 self.warnings.append(dict(code="curve_order", path=path, message="Curve key times decrease; inspect intended semantics in the target editor"))
 
@@ -424,24 +455,32 @@ class Audit:
                     checked_references=dict(sorted(self.stats.items())),
                     special_references=dict(self.special_references),
                     strict_disabled=self.strict_disabled, no_sound_policy=self.no_sound,
-                    curves=self.curve_summary, timelines=self.timeline_summary,
+                    resources=self.resources, curves=self.curve_summary, timelines=self.timeline_summary,
                     emitters=self.emitter_summary, models=self.model_summary)
+
+
+def audit_bytes(content, path, strict_disabled=False, no_sound=False):
+    """Keep the fingerprint, diagnostics and round trip tied to one snapshot."""
+    try:
+        root = parse_avfx(content)
+        result = Audit(root, strict_disabled, no_sound).run()
+        result["lossless_parse"] = root.to_bytes() == content
+        if not result["lossless_parse"]:
+            result["errors"].append(dict(code="lossless_parse", path="AVFX",
+                                         message="Chunk reader did not preserve the input bytes"))
+            result["passed"] = False
+    except (ValueError, struct.error) as error:
+        result = dict(passed=False, lossless_parse=False,
+                      errors=[dict(code="parse_error", path="AVFX", message=str(error))], warnings=[])
+    result.update(path=str(path), size=len(content), sha256=hashlib.sha256(content).hexdigest())
+    return result
 
 
 def audit_file(path, strict_disabled=False, no_sound=False):
     path = Path(path).resolve()
     try:
-        content = path.read_bytes()
-        root = load(path)
-        result = Audit(root, strict_disabled, no_sound).run()
-        result.update(path=str(path), size=len(content), sha256=hashlib.sha256(content).hexdigest(),
-                      lossless_parse=root.to_bytes() == content)
-        if not result["lossless_parse"]:
-            result["errors"].append(dict(code="lossless_parse", path="AVFX",
-                                         message="Chunk reader did not preserve the input bytes"))
-            result["passed"] = False
-        return result
-    except (OSError, ValueError, struct.error) as error:
+        return audit_bytes(path.read_bytes(), path, strict_disabled, no_sound)
+    except OSError as error:
         return dict(path=str(path), passed=False,
                     errors=[dict(code="parse_error", path="AVFX", message=str(error))], warnings=[])
 
