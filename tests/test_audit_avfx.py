@@ -1,5 +1,6 @@
 """Exercise serialized AVFX data, including the writer's repeated row prefixes."""
 import hashlib
+import json
 from pathlib import Path
 import struct
 import sys
@@ -8,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from audit_avfx import Audit, GROUPS, audit_bytes, audit_file
-from avfx_binary import Node, container, integer, parse_sequence
+from avfx_binary import Node, container, floating, integer, parse_sequence
 
 
 def audit(*groups, **options):
@@ -101,6 +102,53 @@ class BinderNameTests(unittest.TestCase):
             report = audit(container("Bind", [container("PrpG", [Node("Name", value + bytes(4))])]))
             self.assertTrue(report["passed"])
             self.assertEqual([w["code"] for w in report["warnings"]], ["binder_name_lossy"])
+
+
+class EmissionTests(unittest.TestCase):
+    def test_explanation_uses_final_mixed_rows_and_the_correct_life(self):
+        disabled = [integer("bEnb", 0), integer("TgtB", -1), integer("CrTm", 1)]
+        particle = [integer("bEnb", 1), integer("TgtB", 0), integer("CrTm", 0), integer("CrCn", 0),
+                    integer("CrPr", 100), integer("PICd", 3), integer("IPbV", 0), integer("GenD", 7)]
+        child = [integer("bEnb", 1), integer("TgtB", 1), integer("CrTm", 2), integer("CrCn", 1),
+                 integer("bOvr", 1), integer("OvrV", 36)]
+        data = struct.pack("<hHfff", 0, 1, 9., 8., 1.) + struct.pack("<hHfff", 2, 1, 0., 0., 0.)
+        count = container("CrC", [integer("KeyC", 2), Node("Keys", data)])
+        emitter = container("Emit", [integer("EVT", 0), integer("PrCn", 2), integer("EmCn", 1),
+            count, *cumulative("ItPr", [disabled, particle]), *cumulative("ItEm", [child], disabled + particle)])
+        groups = [emitter, container("Emit", [integer("Life", -1)]),
+                  container("Ptcl", [integer("RBDT", 6), container("Life", [floating("Val", 18.)])])]
+        ordinary = audit(*groups)
+        detail = audit(*groups, explain_emission=True)
+        self.assertTrue(detail["passed"], detail["errors"])
+        self.assertNotIn("emission", ordinary["emitters"][0])
+        self.assertEqual(ordinary["checked_references"], detail["checked_references"])
+        emission = detail["emitters"][0]["emission"]
+        self.assertEqual([key["value"] for key in emission["curves"]["CrC"]["keys"]], [1., 0.])
+        self.assertIsNone(emission["curves"]["CrI"])
+        a, b, c = emission["links"]
+        self.assertEqual([x["mode"] for x in (a, b, c)], ["birth", "periodic", "end"])
+        self.assertEqual([x["count_source"] for x in (a, b, c)], ["CrCn", "CrC", "CrCn"])
+        self.assertIsNone(a["target_life"])
+        self.assertEqual((b["fields"]["PICd"], b["fields"]["GenD"], b["RBDT"]), (3, 7, 6))
+        self.assertEqual(b["target_life"]["Val"], 18.)
+        self.assertEqual(c["path"], "AVFX/Emit[0]/ItEm[0]/row[2]")
+        self.assertEqual(c["fields"]["OvrV"], 36)
+        self.assertEqual(c["target_life"], {"raw": -1})
+
+    def test_unknown_layout_does_not_claim_point_timing_or_serialize_nan(self):
+        row = [integer("bEnb", 1), integer("TgtB", 0), integer("CrTm", 0)]
+        data = struct.pack("<hHfff", 0, 1, 0., 0., float("nan"))
+        emitter = container("Emit", [integer("EVT", 1), integer("PrCn", 1), container("ItPr", row),
+            container("Life", [floating("Val", float("inf"))]),
+            container("CrI", [integer("KeyC", 1), Node("Keys", data)])])
+        result = audit(emitter, container("Ptcl", []), explain_emission=True)
+        self.assertFalse(result["passed"])
+        json.dumps(result, allow_nan=False)
+        emission = result["emitters"][0]["emission"]
+        self.assertIsNone(emission["links"][0]["mode"])
+        self.assertIsNone(emission["links"][0]["count_source"])
+        self.assertIsNone(emission["curves"]["CrI"])
+        self.assertIsNone(emission["Life"]["Val"])
 
 
 class ModelTests(unittest.TestCase):

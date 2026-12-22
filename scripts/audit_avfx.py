@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import hashlib,json,math,struct,sys
 from pathlib import Path
 from avfx_binary import Node, parse_avfx, walk, container, integer
+from avfx_emission import describe_emitter
 
 GROUPS = {"ScCn":"Schd", "TlCn":"TmLn", "EmCn":"Emit", "PrCn":"Ptcl", "EfCn":"Efct", "BdCn":"Bind", "TxCn":"Tex", "MdCn":"Modl"}
 TEXTURE_CHANNELS = ("TC1", "TC2", "TC3", "TC4", "TN", "TR", "TD", "TP")
@@ -59,10 +60,11 @@ class LogicalTable:
 
 
 class Audit:
-    def __init__(self, root: Node, strict_disabled: bool = False, no_sound: bool = False):
+    def __init__(self, root: Node, strict_disabled: bool = False, no_sound: bool = False, *, explain_emission=False):
         self.root = root
         self.strict_disabled = strict_disabled
         self.no_sound = no_sound
+        self.explain_emission = explain_emission
         self.errors: list[dict] = []
         self.warnings: list[dict] = []
         self.stats = Counter()
@@ -301,7 +303,8 @@ class Audit:
                 self.scalar_ref(row, "ClNo", clips, rp, "timeline.clip", active=active)
 
     def emitters(self):
-        for i, emitter in enumerate(self.root.all("Emit")):
+        targets = {tag: self.root.all(tag) for tag in ("Ptcl", "Emit")}
+        for i, emitter in enumerate(targets["Emit"]):
             path = f"AVFX/Emit[{i}]"
             # Optional resource absence differs from an assigned empty string.
             # An empty SdNm crashed the observed native parser.
@@ -324,9 +327,12 @@ class Audit:
             particle_count, emitter_count = particles.declared, children.declared
             actual_combined = len(particles.rows) + len(children.rows)
             declared_combined = (particle_count + emitter_count) if particle_count is not None and emitter_count is not None else None
-            self.emitter_summary.append(dict(index=i, declared_particle_rows=particle_count,
+            summary = dict(index=i, declared_particle_rows=particle_count,
                 declared_emitter_rows=emitter_count, declared_combined_rows=declared_combined,
-                actual_combined_rows=actual_combined))
+                actual_combined_rows=actual_combined)
+            if self.explain_emission:
+                summary["emission"] = describe_emitter(emitter, particles, children, targets)
+            self.emitter_summary.append(summary)
             if (declared_combined is not None and declared_combined > 64) or actual_combined > 64:
                 self.issue("native_emitter_child_capacity", path,
                     "Conservative native gate: particle and emitter rows share 64 creation counters; split links across bounded parent groups",
@@ -520,11 +526,11 @@ class Audit:
                     emitters=self.emitter_summary, models=self.model_summary)
 
 
-def audit_bytes(content, path, strict_disabled=False, no_sound=False):
+def audit_bytes(content, path, strict_disabled=False, no_sound=False, *, explain_emission=False):
     """Keep the fingerprint, diagnostics and round trip tied to one snapshot."""
     try:
         root = parse_avfx(content)
-        result = Audit(root, strict_disabled, no_sound).run()
+        result = Audit(root, strict_disabled, no_sound, explain_emission=explain_emission).run()
         result["lossless_parse"] = root.to_bytes() == content
         if not result["lossless_parse"]:
             result["errors"].append(dict(code="lossless_parse", path="AVFX",
@@ -537,10 +543,10 @@ def audit_bytes(content, path, strict_disabled=False, no_sound=False):
     return result
 
 
-def audit_file(path, strict_disabled=False, no_sound=False):
+def audit_file(path, strict_disabled=False, no_sound=False, *, explain_emission=False):
     path = Path(path).resolve()
     try:
-        return audit_bytes(path.read_bytes(), path, strict_disabled, no_sound)
+        return audit_bytes(path.read_bytes(), path, strict_disabled, no_sound, explain_emission=explain_emission)
     except OSError as error:
         return dict(path=str(path), passed=False,
                     errors=[dict(code="parse_error", path="AVFX", message=str(error))], warnings=[])
@@ -644,6 +650,8 @@ def main():
     parser.add_argument("files",nargs="*",type=Path)
     parser.add_argument("--output-json",type=Path)
     parser.add_argument("--strict-disabled",action="store_true")
+    parser.add_argument("--explain-emission", action="store_true",
+                        help="Show logical links, Point count sources, creation curves, lifetime and space settings. No playback simulation.")
     parser.add_argument("--no-sound",action="store_true",help="Enforce sound-free output only when the user requests it")
     parser.add_argument("--self-test",action="store_true")
     args=parser.parse_args()
@@ -657,7 +665,7 @@ def main():
     report=dict(count_profile=COUNT_EVIDENCE, curve_profile=CURVE_EVIDENCE, emitter_profile=EMITTER_EVIDENCE,
         timeline_profile=TIMELINE_EVIDENCE,
         scope="Known static structures/references only; no resource resolution, native execution, Spawn, GPU or visual/stability proof",
-        files=[audit_file(p,args.strict_disabled,args.no_sound) for p in args.files])
+        files=[audit_file(p,args.strict_disabled,args.no_sound,explain_emission=args.explain_emission) for p in args.files])
     if args.self_test:report["controls"]=self_test()
     report["passed"]=all(x["passed"] for x in report["files"]+report.get("controls",[]))
     encoded=json.dumps(report,indent=2,ensure_ascii=False,allow_nan=False)
