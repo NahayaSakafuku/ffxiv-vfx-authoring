@@ -23,6 +23,7 @@ description: 制作、移植和调试 FF14 / FFXIV 原生特效，包括录像�
 
 - [视觉与运动设计](references/design-and-motion.md) · [跨引擎资源](references/asset-porting.md) · [纹理与材质](references/texture-and-material-debugging.md)
 - [绑定与空间](references/binding-and-space.md) · [随机与生命周期](references/random-and-lifecycle.md) · [音效与 SCD](references/audio-and-scd.md)
+- 已有工作区或 PMP 时，用 `scripts/audit_package.py` 对照[保存稿](references/validation-and-delivery.md#选择当前权威文档)与[成品映射](references/color-and-packaging.md#从成品核对替换对象)。
 - [配色与打包](references/color-and-packaging.md) · [验证与交付](references/validation-and-delivery.md)，含 `scripts/audit_avfx.py`、`scripts/avfx_diff.py` 及编辑器离线探针。按本次文件选择保护路径。
 
 ## 按症状选读合成示例

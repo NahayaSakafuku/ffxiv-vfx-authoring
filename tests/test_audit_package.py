@@ -120,5 +120,95 @@ class WorkspaceTests(ArchiveTest):
                 self.assertFalse(audit_package(self.path)["passed"])
 
 
+class PmpTests(ArchiveTest):
+    def setUp(self):
+        super().setUp()
+        self.path = self.directory / "test.pmp"
+        self.base = {"Files": {"vfx/sample.atex": "shared\\sample.atex"}}
+        self.group = {"Name": "颜色", "Type": "Single", "Options": [
+            {"Name": "蓝", "Files": {"vfx/demo.avfx": "blue.avfx"}},
+            {"Name": "金", "Files": {"vfx/demo.avfx": "gold.avfx"}}]}
+        self.content = {"blue.avfx": self.old, "gold.avfx": self.current, "shared/sample.atex": b"mask"}
+
+    def write_pmp(self, version, groups):
+        if version == 3:
+            meta = {"meta.json": {"FileVersion": 3}, "default_mod.json": self.base}
+            meta.update({f"group_{i:03d}_example.json": group for i, group in enumerate(groups)})
+        else:
+            meta = {"meta.json": {"FileVersion": version, "DefaultData": self.base, "Groups": groups}}
+        self.write_zip({**meta, **self.content})
+
+    def test_split_and_combined_pmp_read_all_options_without_selecting_one(self):
+        for version in (3, 4):
+            with self.subTest(version=version):
+                self.write_pmp(version, [self.group])
+                result = self.cli()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["file_version"], version)
+                self.assertEqual([m.get("name") for m in report["mappings"]], [None, "蓝", "金"])
+                self.assertEqual([m["enabled"] for m in report["mappings"]], [True, None, None])
+                self.assertEqual([m["path"] for m in report["avfx"]], ["blue.avfx", "gold.avfx"])
+                self.assertEqual(report["warnings"], [dict(code="external_resource", member="blue.avfx",
+                                                           game_path="vfx/old.atex")])
+                # An expectation must not pass just because the first option matches.
+                failed = audit_package(self.path, [("vfx/demo.avfx", self.sidecar)])
+                self.assertEqual(failed["errors"][0]["code"], "content_mismatch")
+
+    def test_embedded_but_unmapped_effect_does_not_meet_an_expectation(self):
+        self.write_pmp(3, [])
+        report = audit_package(self.path, [("vfx/demo.avfx", self.sidecar)])
+        self.assertEqual(report["errors"][0]["code"], "no_active_mapping")
+        self.assertEqual([w["code"] for w in report["warnings"]], ["unmapped_avfx"] * 2)
+
+    def test_shared_files_are_audited_once_and_swaps_stay_virtual(self):
+        self.base["Files"].update({"vfx/a.avfx": "gold.avfx", "vfx/b.avfx": "gold.avfx"})
+        self.base["FileSwaps"] = {"vfx/a.atex": "vfx/original.atex"}
+        self.base["Manipulations"] = [{"Type": "Imc"}]
+        self.write_pmp(4, [])
+        report = audit_package(self.path)
+        self.assertTrue(report["passed"])
+        self.assertEqual(len(report["avfx"]), 1)
+        self.assertEqual(report["file_swaps"][0]["target"], "vfx/original.atex")
+        self.assertEqual(report["manipulation_count"], 1)
+
+    def test_combining_container_is_not_skipped(self):
+        group = {"Type": "Combining", "Options": [{"Name": "亮点"}],
+                 "Containers": [{}, {"Files": {"vfx/demo.avfx": "missing.avfx"}}]}
+        self.write_pmp(4, [group])
+        report = audit_package(self.path)
+        self.assertEqual(report["errors"], [dict(code="missing_member", location="Groups[0].Containers[1]",
+                                                  member="missing.avfx")])
+
+    def test_paths_shared_by_independent_groups_are_distinguished_from_single_choices(self):
+        other = {"Type": "Multi", "Options": [{"Files": {"VFX/demo.avfx": "blue.avfx"}}]}
+        self.write_pmp(4, [self.group, other])
+        report = audit_package(self.path)
+        self.assertIn("overlapping_mappings", [w["code"] for w in report["warnings"]])
+
+    def test_another_option_is_only_a_possible_texture_provider(self):
+        self.group["Options"][1]["Files"]["vfx/old.atex"] = "shared/sample.atex"
+        self.write_pmp(4, [self.group])
+        report = audit_package(self.path)
+        self.assertEqual(report["warnings"][0]["code"], "conditional_resource")
+
+    def test_invalid_default_and_mixed_metadata_fail(self):
+        self.group["DefaultSettings"] = 2
+        self.write_pmp(4, [self.group])
+        self.assertEqual(audit_package(self.path)["errors"][0]["code"], "invalid_default")
+        self.write_pmp(5, [])
+        self.assertFalse(audit_package(self.path)["passed"])
+        self.content["default_mod.json"] = self.base
+        self.write_pmp(4, [])
+        self.assertFalse(audit_package(self.path)["passed"])
+
+    def test_ambiguous_and_traversing_mappings_are_rejected(self):
+        for files in ({"vfx/a": "a", "VFX/a": "b"}, {"../tex": "data"}, {"vfx/a": "..\\bad"}):
+            with self.subTest(files=files):
+                self.base["Files"] = files
+                self.write_pmp(4, [])
+                self.assertIn("package_error", [e["code"] for e in audit_package(self.path)["errors"]])
+
+
 if __name__ == "__main__":
     unittest.main()

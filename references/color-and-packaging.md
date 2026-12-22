@@ -28,11 +28,31 @@
 
 ## 以当前 PMP 为模板
 
-先读用户实际导出的包，检查文件列表和 `meta.json`，不要只凭 `.pmp` 扩展名猜格式。已核对的 VFXEditor PMP `FileVersion=4` 使用 ZIP，元数据中常有：
+先打开实际导出的 ZIP，检查 `meta.json` 的 `FileVersion`。v3 把默认映射写在 `default_mod.json`，各组分放在根目录的 `group_*.json`。v4 把它们合在 `meta.json`。保留当前格式，同一个包不要混放两套元数据。v4 常见字段如下。
 
 - `Identifier`、`LastWrite`、Name／Author／Description／Version 等包信息。
 - `DefaultData.Files`：游戏虚拟路径 → 包内相对路径。
 - `DefaultData.FileSwaps`、`DefaultData.Manipulations`、`Groups`。
+
+### 从成品核对替换对象
+
+从技能根目录运行以下命令。第一条检查归档和映射，第二条额外核实指定游戏路径的实际负载与本地定稿逐字节一致。
+
+```powershell
+python -B scripts/audit_package.py effect.pmp --output-json checks/package.json
+python -B scripts/audit_package.py effect.pmp --expect "vfx/example/shine.avfx" current.avfx
+```
+
+工具会读取默认映射、各组 `Options` 及 `Combining` 的 `Containers`，按实际 ZIP 条目去重审计 AVFX。每条 `mappings` 保留所在组、选项位置、游戏路径、包内文件名和 SHA-256。选项的 `enabled` 为 `null`，表示未读取玩家选择。`--expect` 可以重复，要求每个指定路径至少有一个候选，且所有候选都匹配。多配色有意共用同一游戏路径时，对照各选项的 `location` 和哈希，避免把首个匹配当成全部通过。
+
+| 报告项 | 处理方式 |
+|---|---|
+| `missing_member`、`no_active_mapping` | 前者是映射指向的包内文件缺失，后者是指定游戏路径没有可比对的映射。分别查包内相对路径和游戏路径 |
+| `unmapped_avfx` | 包内有文件但没有映射。核对是否只是保留的工作稿，需触发时检查入口 |
+| `external_resource` | 未找到贴图或音效的包内直连映射。按原版资源、外部依赖包或 FileSwaps 核实来源 |
+| `conditional_resource`、`overlapping_mappings` | 依赖只出现在选项中，或多个可能同时生效的映射指向不同字节。核对实际组合和覆盖顺序 |
+
+CRC、条目路径、映射和内嵌 AVFX 的结构错误会让命令返回非零。外部资源和选项提示保留在 `warnings`。默认检查列出候选，未执行 FileSwaps 链、IMC、优先级或游戏加载。
 
 ZIP 条目常用 `/`，Files 的本地相对路径可能含 `\`；验证时统一分隔符匹配，但不改用户游戏替换键。游戏替换路径、包内路径、AVFX 纹理引用路径是三套不同用途，不能互相替换。仅处理已指定文档时保留其他文件／组／操作，不把复杂包扁平化。
 
