@@ -76,6 +76,33 @@ class TableTests(unittest.TestCase):
         self.assertEqual([w["code"] for w in report["warnings"]], ["table_prefix_shape"])
 
 
+class BinderNameTests(unittest.TestCase):
+    def test_editor_padding_is_part_of_the_name_payload_only(self):
+        for name, size in [(b"", 0), (b"a", 8), (b"abc", 8), (b"null", 8), (b"abcde", 12)]:
+            with self.subTest(name=name):
+                props = container("PrpS", [Node("Name", name.ljust(size, b"\0"))])
+                report = audit(container("Bind", [props]), Node("Tex", b"vfx/test.atex\0"),
+                               container("Emit", [Node("SdNm", b"sound/a.scd\0"), Node("Name", b"a")]))
+                self.assertTrue(report["passed"])
+                self.assertEqual(report["warnings"], [])
+
+    def test_older_layout_warns_at_the_exact_property(self):
+        for tag in ("PrpS", "Prp1", "Prp2", "PrpG"):
+            props = container(tag, [Node("Name", b"null\0")])
+            report = audit(container("Bind", [props]), strict_disabled=True)
+            self.assertTrue(report["passed"])
+            warning, = report["warnings"]
+            self.assertEqual(warning["code"], "binder_name_layout")
+            self.assertEqual(warning["path"], f"AVFX/Bind[0]/{tag}[0]/Name[0]")
+            self.assertEqual((warning["bytes"], warning["expected"]), (5, 8))
+
+    def test_lossy_name_is_distinct_from_alignment(self):
+        for value in ("挂点".encode(), b" test ", b"abc\0def"):
+            report = audit(container("Bind", [container("PrpG", [Node("Name", value + bytes(4))])]))
+            self.assertTrue(report["passed"])
+            self.assertEqual([w["code"] for w in report["warnings"]], ["binder_name_lossy"])
+
+
 class SnapshotTests(unittest.TestCase):
     def test_audit_never_reopens_the_file_to_parse_it(self):
         raw = container("AVFX", [integer(key, 0) for key in GROUPS]).to_bytes()

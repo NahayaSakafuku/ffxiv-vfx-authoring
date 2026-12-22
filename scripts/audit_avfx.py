@@ -235,6 +235,26 @@ class Audit:
             return
         self.resources.append(dict(kind=kind, path=path, game_path=value))
 
+    def binders(self):
+        """Flag editor rewrites without rejecting older, readable Name layouts."""
+        for i, binder in enumerate(self.root.all("Bind")):
+            for tag in ("PrpS", "Prp1", "Prp2", "PrpG"):
+                for j, props in enumerate(binder.all(tag)):
+                    for k, leaf in enumerate(props.all("Name")):
+                        path = f"AVFX/Bind[{i}]/{tag}[{j}]/Name[{k}]"
+                        name, _, tail = leaf.data.partition(b"\0")
+                        if not name.isascii() or name != name.strip() or tail.strip(b"\0"):
+                            self.warnings.append(dict(code="binder_name_lossy", path=path,
+                                message="Editor ASCII conversion, trimming or NUL handling can change the name. Compare the first rewrite"))
+                            continue
+                        # AvfxBinderPropertiesName includes three reserved bytes and
+                        # the final alignment in the payload, unlike a Tex or SdNm.
+                        expected = (len(name) + 7) // 4 * 4 if name else 0
+                        if len(leaf.data) != expected:
+                            self.warnings.append(dict(code="binder_name_layout", path=path,
+                                message="Binder Name payload differs from the checked editor writer",
+                                bytes=len(leaf.data), expected=expected))
+
     def schedulers(self):
         for i, scheduler in enumerate(self.root.all("Schd")):
             path = f"AVFX/Schd[{i}]"
@@ -445,6 +465,7 @@ class Audit:
 
     def run(self):
         self.top_counts()
+        self.binders()
         self.schedulers()
         self.timelines()
         self.emitters()
