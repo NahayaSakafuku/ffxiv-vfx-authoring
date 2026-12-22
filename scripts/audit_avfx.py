@@ -59,6 +59,25 @@ class LogicalTable:
             yield f"{self.path}/row[{index}]", row
 
 
+def vertex_ranges(data):
+    """Read the stored half values. No assumption about UV origin or texture addressing."""
+    if not data:
+        return None, []
+    lower = [math.inf] * 12
+    upper = [-math.inf] * 12
+    for vertex in struct.iter_unpack("<4e12x8e", data):
+        for index, value in enumerate(vertex):
+            if not math.isfinite(value):
+                raise ValueError("Non-finite draw vertex")
+            if value < lower[index]:
+                lower[index] = value
+            if value > upper[index]:
+                upper[index] = value
+    xyz = dict(min=lower[:3], max=upper[:3])
+    uv = [dict(min=lower[i:i+2], max=upper[i:i+2]) for i in range(4, 12, 2)]
+    return xyz, uv
+
+
 class Audit:
     def __init__(self, root: Node, strict_disabled: bool = False, no_sound: bool = False, *, explain_emission=False):
         self.root = root
@@ -477,10 +496,14 @@ class Audit:
             if not valid:
                 continue
             counts = {tag: len(data) // strides[tag] for tag, data in buffers.items()}
-            vertices = struct.iter_unpack("<4e12x8e", buffers["VDrw"])
+            try:
+                bounds, uv = vertex_ranges(buffers["VDrw"])
+            except ValueError:
+                bounds, uv = None, []
+                self.issue("model_nonfinite", path + "/VDrw", "Model position or UV component is non-finite")
             emissions = struct.iter_unpack("<6f4x", buffers["VEmt"])
-            if not all(math.isfinite(x) for rows in (vertices, emissions) for row in rows for x in row):
-                self.issue("model_nonfinite", path, "Model position/UV/emission component is non-finite")
+            if not all(math.isfinite(x) for row in emissions for x in row):
+                self.issue("model_nonfinite", path + "/VEmt", "Model emission component is non-finite")
             if counts["VEmt"] != counts["VNum"]:
                 self.issue("model_emission_count", path, "Emission vertex and order counts differ", counts=counts)
             if any(not 0 <= v < counts["VEmt"] for v, in struct.iter_unpack("<h", buffers["VNum"])):
@@ -506,6 +529,7 @@ class Audit:
                     message="Zero-area triangles in stored XYZ positions. Check the intended mesh and any morph targets",
                     triangles=degenerate, total=counts["VIdx"]))
             self.model_summary.append(dict(index=i, counts=counts, draw_particles=drawn_by,
+                                           position_bounds=bounds, uv_ranges=uv,
                                            degenerate_triangles=degenerate, invalid_triangles=invalid))
 
     def run(self):

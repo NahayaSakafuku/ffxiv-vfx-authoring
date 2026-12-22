@@ -199,6 +199,23 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(report["models"][0]["invalid_triangles"], 1)
             self.assertEqual(report["models"][0]["degenerate_triangles"], 0)
 
+    def test_uv_ranges_read_all_four_channels_at_the_stored_offsets(self):
+        model = self.model()
+        raw = bytearray(model.get("VDrw").data)
+        struct.pack_into("<8e", raw, 20, -.375, -.25, 1., .5, 0., 1.25, .75, -.5)
+        model.get("VDrw").data = bytes(raw)
+        summary, = audit(model)["models"]
+        self.assertEqual(summary["position_bounds"], dict(min=[0., 0., 0.], max=[2., 1., 0.]))
+        self.assertEqual(summary["uv_ranges"], [dict(min=[-.375, -.25], max=[0., 0.]),
+            dict(min=[0., 0.], max=[1., .5]), dict(min=[0., 0.], max=[0., 1.25]),
+            dict(min=[0., -.5], max=[.75, 0.])])
+        struct.pack_into("<e", raw, 34, float("inf"))
+        model.get("VDrw").data = bytes(raw)
+        report = audit(model)
+        self.assertEqual(report["errors"][0]["path"], "AVFX/Modl[0]/VDrw")
+        self.assertEqual(report["models"][0]["uv_ranges"], [])
+        json.dumps(report, allow_nan=False)
+
 
 class SnapshotTests(unittest.TestCase):
     def test_audit_never_reopens_the_file_to_parse_it(self):
