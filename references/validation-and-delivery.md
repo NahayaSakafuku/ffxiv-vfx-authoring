@@ -136,6 +136,15 @@ dotnet "<built-EditorProbe.dll>" --plugin-dir "<installed-plugin-version-dir>" -
 
 ### 选择当前权威文档
 
+先用 `scripts/audit_package.py` 读取工作区。需要确认某个游戏路径是否对应指定的外部文件时，加上 `--expect` 和这两个路径。以下第二条命令只适合预期两份数据逐字节相同的场景。
+
+```powershell
+python -B "<skill-dir>/scripts/audit_package.py" "<job>/saved.vfxworkspace" --output-json "<job>/workspace.json"
+python -B "<skill-dir>/scripts/audit_package.py" "<job>/saved.vfxworkspace" --expect "vfx/example/shine.avfx" "<job>/current.avfx"
+```
+
+报告的 `mappings` 逐项列出文档位置、启用状态、替换目标、实际 ZIP 条目和 SHA-256。`Docs` 的 `RelativeLocation` 相对 `VFX/`，`Tex` 相对 `Tex/`。工具在内存里读取映射的 AVFX，结果见 `avfx`。工作区的 `Source.Path` 仅记录，不会自动打开。检查所有映射时会列出停用文档，`--expect` 只比较启用的候选，至少一项命中且全部字节相符才通过。未指定替换目标的预览文档会有提示。报告可能含本机源路径，请留在任务目录。
+
 用户在 VFXEditor 中刚保存的工作区优先于更早的生成文件、旁边同名 AVFX 和旧验证报告。开始修改前列出工作区文档，确认选中的 enabled 文档、`RelativeLocation`、`Source.Path` 和 `Replace.Path`；直接比较包内 AVFX 与 Source 文件的哈希，存在当前导出 PMP 时也比较其嵌入 AVFX。两者不同就按用户明确选定的权威来源记录采用哪份；只有无法判断且影响结果时才询问，不静默覆盖任何一方。`Source.Path` 仍指向旧 sidecar 不证明它包含用户刚保存的修改。只验证用户选定文档时，也要保留其它文档、工作区设置和资源条目。
 
 重存可能将包内名改为 `VfxTemp*.avfx` 并重排 chunk。哈希不同先按真实 `RelativeLocation` 读嵌入数据，再以同 tag 索引的叶 payload 区分纯序列化变化和字段修改；不要据旧 Source 文件名找不到同名条目就认定工作区损坏。语义相等也仍记录实际当前文档哈希，沿用用户保存的替换映射。
