@@ -8,7 +8,9 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 import hashlib
+from itertools import product
 import json
+from math import prod
 from pathlib import Path
 import sys
 import zipfile
@@ -253,8 +255,54 @@ class Package:
             code = "content_mismatch" if matches else "no_active_mapping"
             self.report["errors"].append(dict(code=code, game_path=game_path))
 
+    def check_options(self, external, limit):
+        """Exhaustively check the explicit Single-group Files subset, not Penumbra priority."""
+        if self.report["format"] != "pmp":
+            raise ValueError("--check-options requires a PMP")
+        groups = self.report["groups"]
+        if self.report["file_swaps"] or any(g["type"] != "Single" or g["containers"] for g in groups):
+            raise ValueError("--check-options supports only Single groups and Files without FileSwaps")
+        total = prod(g["options"] for g in groups)
+        allowed = {relative(path).casefold() for path in external}
+        summary = dict(total=total, checked=0, failed=0, external=sorted(allowed))
+        self.report["option_check"] = summary
+        if total > limit:
+            raise ValueError(f"{total} combinations exceed --max-combinations {limit}; none checked")
+        base = {}
+        by_option = defaultdict(dict)
+        for mapping in self.report["mappings"]:
+            target = base if mapping["group"] is None else by_option[mapping["location"]]
+            target[mapping["game_path"].casefold()] = mapping
+        choices = [[f"{g['location']}.Options[{i}]" for i in range(g["options"])] for g in groups]
+        problems = {}
+        for selection in product(*choices):
+            selected = {}
+            issues = set()
+            for location in selection:
+                for path, candidate in by_option[location].items():
+                    if path in selected and selected[path]["sha256"] != candidate["sha256"]:
+                        issues.add(("option_conflict", path, None))
+                    selected[path] = candidate
+            effective = {**base, **selected}
+            for mapping in effective.values():
+                key = relative(mapping["member"]).casefold()
+                if key not in self.avfx:
+                    continue
+                for resource in self.avfx[key]["resources"]:
+                    path = relative(resource["game_path"]).casefold()
+                    if path not in effective and path not in allowed:
+                        issues.add(("unresolved_resource", path, mapping["member"]))
+            summary["checked"] += 1
+            if issues:
+                summary["failed"] += 1
+            for code, path, member in sorted(issues):
+                problem = problems.setdefault((code, path, member), dict(
+                    code=code, game_path=path, member=member, example=list(selection), combinations=0))
+                problem["combinations"] += 1
+        self.report["errors"].extend(problems.values())
 
-def audit_package(path, expectations=()):
+
+def audit_package(path, expectations=(), *, check_options=False, external=(), max_combinations=4096):
     report = dict(path=str(path), passed=False, crc_checked=False, mappings=[], avfx=[],
                   expectations=[], errors=[], warnings=[],
                   scope="ZIP integrity, mapped files and static AVFX. No option priority, FileSwaps, IMC, external resolution or game execution.")
@@ -268,6 +316,8 @@ def audit_package(path, expectations=()):
             else:
                 package.pmp()
             package.finish()
+            if check_options and not report["errors"]:
+                package.check_options(external, max_combinations)
             for game_path, source in expectations:
                 package.expect(game_path, source)
     except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error) as exc:
@@ -281,15 +331,26 @@ def main():
     parser.add_argument("package", type=Path)
     parser.add_argument("--expect", nargs=2, action="append", default=[], metavar=("GAME_PATH", "FILE"),
                         help="Require matching bytes for all candidates including PMP options, excluding disabled workspace docs. Repeatable.")
+    parser.add_argument("--check-options", action="store_true",
+                        help="Check Files conflicts and AVFX texture/sound coverage for every Single-group combination")
+    parser.add_argument("--external", action="append", default=[], metavar="GAME_PATH",
+                        help="Allow this exact external resource during --check-options. Repeatable; does not verify it.")
+    parser.add_argument("--max-combinations", type=int, default=4096,
+                        help="Refuse an exhaustive check above this many choices (default: 4096)")
     parser.add_argument("--output-json", type=Path)
     args = parser.parse_args()
+    if args.external and not args.check_options:
+        parser.error("--external applies only with --check-options")
+    if args.max_combinations < 1:
+        parser.error("--max-combinations must be positive")
     output = args.output_json
     try:
         if output:
             for source in [args.package, *(Path(file) for _, file in args.expect)]:
                 if output.resolve() == source.resolve() or (output.exists() and source.exists() and output.samefile(source)):
                     parser.error("report output must not overwrite an input")
-        report = audit_package(args.package, args.expect)
+        report = audit_package(args.package, args.expect, check_options=args.check_options,
+                               external=args.external, max_combinations=args.max_combinations)
         encoded = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False)
         if output:
             output.parent.mkdir(parents=True, exist_ok=True)

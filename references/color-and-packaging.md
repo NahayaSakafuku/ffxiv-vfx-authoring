@@ -60,6 +60,17 @@ ZIP 条目常用 `/`，Files 的本地相对路径可能含 `\`；验证时统�
 
 ## 多组选项与整合包
 
+只有 `Single` 单选组或没有选项组、且不使用 `FileSwaps` 时，可以逐组合验证 `Files`。第一条适用于贴图和声音都自带的包。第二条声明一个已经单独确认由游戏或其他包提供的路径。
+
+```powershell
+python -B scripts/audit_package.py effect.pmp --check-options
+python -B scripts/audit_package.py effect.pmp --check-options --external "vfx/example/shared.atex"
+```
+
+每次选择先读取默认文件，再叠加每组的一个选项。若独立组争用同一路径且内容不同，报告 `option_conflict`。对该组合里的 AVFX 逐条查 `Tex` 和 `SdNm`，缺少映射时报告 `unresolved_resource`。按 `example` 还原一组失败选择，按 `combinations` 查看影响范围。`--external` 可重复，按完整游戏路径豁免检查，不能证明外部文件可用。清单包含已分配但可能未启用的资源，需结合实际引用判断。
+
+`option_check` 会列出总数、已检查数和失败数。默认超过 4096 个组合时停止并返回非零，可按规模调整 `--max-combinations`。遇到不支持的组或 FileSwaps 时保留普通清单，另按目标环境验证。该检查不推断优先级，不执行元数据操作，也不展开 MDL 和材质的依赖。
+
 先列出各组选项写入的游戏虚拟路径和元数据操作，再设计场景、颜色、音乐等选择器。两个组若给同一虚拟路径指定不同负载，就不能只靠组名视为独立；优先级可能覆盖其中一个选择。根据目标格式采用互斥组合，或经源码/工作样本证实的间接选择方式，不擅自假定插件支持条件映射。涉及 IMC 时，逐项验证对应模型、材质变体和 VFX 选择，不能只检查 AVFX 路径存在。
 
 公共依赖可放在 `DefaultData`；不同版本中确实互不冲突的依赖也可常驻映射。相同包内文件名不证明资源相同，整合时为不同负载分开归档路径；仅对内容及用途兼容的相同字节去重。保留原游戏引用，不能只重命名包内文件就以为改变了运行时资源身份。可切换声音的稳定虚拟路径方案见[音效与 SCD](audio-and-scd.md)。

@@ -191,6 +191,58 @@ class PmpTests(ArchiveTest):
         self.write_pmp(4, [self.group])
         report = audit_package(self.path)
         self.assertEqual(report["warnings"][0]["code"], "conditional_resource")
+        checked = audit_package(self.path, check_options=True)
+        self.assertEqual(checked["option_check"], dict(total=2, checked=2, failed=1, external=[]))
+        self.assertEqual(checked["errors"], [dict(code="unresolved_resource", game_path="vfx/old.atex",
+            member="blue.avfx", example=["Groups[0].Options[0]"], combinations=1)])
+
+    def test_known_external_texture_is_allowed_only_by_exact_path(self):
+        self.write_pmp(3, [self.group])
+        wrong = self.cli("--check-options", "--external", "vfx/*.atex")
+        self.assertEqual(wrong.returncode, 1)
+        right = self.cli("--check-options", "--external", "vfx/old.atex")
+        self.assertEqual(right.returncode, 0, right.stderr)
+        report = json.loads(right.stdout)
+        self.assertEqual(report["option_check"]["checked"], 2)
+        self.assertEqual(report["option_check"]["external"], ["vfx/old.atex"])
+
+    def test_two_groups_and_identical_file_aliases(self):
+        self.content["copy.avfx"] = self.old
+        other = {"Type": "Single", "Options": [{}, {"Files": {"vfx/demo.avfx": "copy.avfx"}}]}
+        self.write_pmp(4, [self.group, other])
+        report = audit_package(self.path, check_options=True, external=["vfx/old.atex"])
+        self.assertEqual(report["option_check"]["checked"], 4)
+        self.assertEqual(report["option_check"]["failed"], 1)
+        self.assertEqual(report["errors"][0]["code"], "option_conflict")
+        self.assertEqual(report["errors"][0]["example"], ["Groups[0].Options[1]", "Groups[1].Options[1]"])
+
+    def test_only_the_effective_avfx_contributes_dependencies(self):
+        self.base["Files"]["vfx/demo.avfx"] = "blue.avfx"
+        self.group["Options"] = self.group["Options"][1:]
+        self.write_pmp(4, [self.group])
+        report = audit_package(self.path, check_options=True)
+        self.assertTrue(report["passed"], report["errors"])
+        self.assertEqual(report["option_check"]["checked"], 1)
+
+    def test_a_package_without_groups_still_checks_sound_paths(self):
+        counts = [integer(key, int(tag == "Emit")) for key, tag in GROUPS.items()]
+        emitter = container("Emit", [Node("SdNm", b"sound/one.scd\0"), integer("SdNo", 0)])
+        self.content["sound.avfx"] = container("AVFX", counts + [emitter]).to_bytes()
+        self.base["Files"]["vfx/sound.avfx"] = "sound.avfx"
+        self.write_pmp(4, [])
+        report = audit_package(self.path, check_options=True)
+        self.assertEqual(report["option_check"]["failed"], 1)
+        self.assertEqual(report["errors"][0]["game_path"], "sound/one.scd")
+
+    def test_limit_or_unsupported_group_never_reports_a_partial_success(self):
+        self.write_pmp(4, [self.group])
+        report = audit_package(self.path, check_options=True, max_combinations=1)
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["option_check"]["checked"], 0)
+        self.group["Type"] = "Multi"
+        self.write_pmp(4, [self.group])
+        self.assertTrue(audit_package(self.path)["passed"])
+        self.assertFalse(audit_package(self.path, check_options=True)["passed"])
 
     def test_invalid_default_and_mixed_metadata_fail(self):
         self.group["DefaultSettings"] = 2
