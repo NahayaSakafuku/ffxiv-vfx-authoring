@@ -68,3 +68,5 @@ python -B scripts/avfx_diff.py baseline.avfx candidate.avfx
 可选的[编辑器探针](scripts/editor_probe/)需要 Windows、.NET 10 SDK 和本机安装的 VFXEditor 程序集。构建步骤和示例见[验证与交付](references/validation-and-delivery.md)。
 
 **离线检查的范围**　结构审计和编辑器回读通过后，仍需在游戏中核对实际画面、声音、循环与多人同步。分享诊断报告前，请检查其中的本机路径和资源信息。
+
+## 交流群（帮挂，不是我的群）：1124679403
