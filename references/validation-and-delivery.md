@@ -23,9 +23,11 @@
 | 图案变色块/白方块/不透明烟片 | 运行时资源、解码RGBA、图集UV、TC1颜色与Alpha组合、混合、HDR叠加 | 按[材质排查](texture-and-material-debugging.md) 做单层对照；路径、UV和组合运算分别取证 |
 | 本机正常，Lightless 仅一个方向缺效果 | 接收端是否请求远端分支、Penumbra 是否报加载失败、发送端当前职业及全职业是否记录 AVFX 和依赖 | 先查对应施法者的同步映射；必要时临时本机触发，撤包后双向复测，见 [双端排查示例](lightless-sync-case.md) |
 | 无显示 | 时间轴/发射链接、启用、绑定、寿命、Alpha、模型引用、裁面、UV、深度 | 使用已工作的同类模板和少量单层可见样本 |
+| 前段正常，第 33 行起整组缺失 | 各轴 `TICn` 和末个 `Item` 的实际行数，含禁用行 | 对照[时间轴启动标记与拆轴](native-avfx.md#timeline-与-binder-引用)，验证 Scheduler 入口、Clip 和原时序 |
 | Camera 整组无显示，AVFX／贴图已有请求且无异常 | 有符号 Camera 距离、镜头前后方向、平面朝向、裁剪范围、实际事件行 Binder | 按[Camera 空间排查](binding-and-space.md) 对照原生 Camera 样本，只改变有依据的距离／方向字段 |
 | 地面层只在平台外可见 | 物理平面、旋转、绑定、负偏移、软粒子与SPFR | 对该层分别验证高度和渲染路径，保护其他层 |
 | 走动后留在出生点 | 早创建管理器缓存、父影响、内部bBnP/局部标志 | 确定是要残留还是跟随；新生有限世界快照可实现自然残留 |
+| 离开后旧落点再次冒出一批 | 动作或时间轴重复启动、发射器周期与数量、延迟、结束创建 | 用 `--explain-emission` 检查[每次出生的数量来源](random-and-lifecycle.md#旧落点又冒出一批)，再考虑寿命和并存量 |
 | 随机组只出现一次，之后不再触发 | 唯一名额被旧子树占住、子定义无限Life、周期路径未启用 | 沿可达后代核对自身Life与倍率，确认整组删除后名额释放，见[随机与生命周期](random-and-lifecycle.md) |
 | 切换时生成原地不动的副本 | 已结束父级仍有活后代、结束创建行、旧预览实例 | 分开核对父变换停止与子树销毁；有限Override不证明无限本体已修复 |
 | 星点同步/一列/叠白 | 模型前几个顶点、选择顺序、槽位、随机区域、生命周期与颜色继承 | 观察出生位置并拆开独立时序；不要只随机颜色 |
@@ -54,13 +56,17 @@ python -B "<skill-dir>/scripts/audit_avfx.py" --self-test --output-json "<job>/c
 python -B "<skill-dir>/scripts/audit_avfx.py" "<job>/effect.avfx" --strict-disabled --output-json "<job>/audit.json"
 ```
 
-审计适用于已知原生结构，含兼容计数策略、引用、空音效、曲线与模型等检查；不是全面引擎验证器。报告分别给出根组 `count_profile`、曲线 `curve_profile`、单发射器 `emitter_profile` 的证据范围；三者分别检查，不把 127 当作每种计数的共同上限。曲线检查声明／实际记录，创建行按最后逻辑表检查且不累加前缀。边界、混合行、禁用行与降低声明的合成控制可通过 `--self-test` 重跑；它们不执行原生游戏。
+审计覆盖已知布局的计数、引用、空音效、曲线与模型。报告分别给出根组 `count_profile`、曲线 `curve_profile`、发射器 `emitter_profile` 和时间轴 `timeline_profile` 的证据范围。在每份文件的 `timelines` 中对照各轴声明与实际行数、Clip 数。如果出现 `native_timeline_item_capacity`，请先定位具体的轴。边界、混合行、禁用行与降低声明的合成控制可通过 `--self-test` 重跑，无需游戏。
+
+读 `checked_references` 时，按末表的逻辑行理解引用次数。比如 1 条普通调度和 12 个禁用触发槽只计 1 条启用、12 条禁用。`Trgr` 中的普通项和 `ItEm` 中的粒子项只核对前缀，不重复计数。`table_prefix_mismatch` 表示副本字段不同，按报告中的容器序号和行号回查。`table_prefix_shape` 表示末表行数吻合但前缀分布与已知写法不同，先用目标编辑器核实。当前读者从存在的末个 `Trgr` 取最后 12 行，触发槽不符时检查 `scheduler_trigger_slots`。
 
 当前审计未完整模拟 `IPbL`／Override 的实例变速、后代清理和活跃名额释放。涉及概率循环或残留时，按[生命周期资料](random-and-lifecycle.md)补充目标链路核对；结构 PASS 不能证明下一轮可重触发。
 
 默认区分活动错误和休眠字段提示；`--strict-disabled` 将支持的休眠无效引用也视为错误。原生容量门槛独立于这个选项，因为禁用记录仍占索引位置，文件解析也可能早于播放。出现真实原生变体时调查报告，不盲目“修复”为脚本期望。只有任务需要完全无音效时才增加 `--no-sound`。
 
-这里的音效检查仅覆盖 AVFX 字段与引用，不解析 SCD 的 Attribute/Track/Audio。带声音的交付另做[音效容器与播放验证](audio-and-scd.md)；下面的随附编辑器探针也不处理 SCD。
+每份文件的 `sha256`、回读结果与诊断取自同一次读取。即使二进制解析失败，也能用哈希核对测试对象。把 `resources` 中的 `game_path` 与实际替换映射比对，其中 `path` 指向声明这个资源的 AVFX 字段。清单包含所有已分配且路径可解析的 `Tex` 和发射器 `SdNm`，可能含未使用的资源。它不证明文件存在或当前动作会请求该资源。
+
+这里的音效检查仅覆盖 AVFX 字段与引用，不解析 SCD 的 Attribute/Track/Audio。带声音的交付另做[音效容器与播放验证](audio-and-scd.md)。下文的编辑器探针也不处理 SCD。
 
 检查已有工程时对照同一基线的报告，区分新增回归、实际活动错误和既有休眠引用；不要为清零严格报告而擅改无关层或删除合法原生变体。二进制生成的新增无效引用仍需解决，不能借“基线也有”忽略活动风险。
 
@@ -72,15 +78,17 @@ python -B "<skill-dir>/scripts/avfx_diff.py" "<job>/baseline.avfx" "<job>/candid
 
 保护路径按当前工程映射选择；整棵节点、单个字段与纹理/模型资源都可分别保护。保护一个发射器并不保护它引用的粒子、模型、纹理文件、共享父级或全局参数；要保持整层观感，需覆盖相关依赖。比较忽略不同 tag 的纯排序，但同 tag 的索引仍有意义；重排同类节点后应先核对映射。新增输出不会证明同一个索引仍代表同一视觉层。报告是语义差异，原始文件字节另做哈希。
 
-`--protect` 与 `--allow-change` 均未指定时，退出码 0 表示没有语义差异；有意修改后的差异会返回非零。仅指定保护路径时，退出码 0 只表示这些路径在两份文件中存在且保持不变，其他差异仍会列在报告中。
+未指定规则时，退出码 0 表示没有语义差异。仅指定 `--protect` 时，退出码 0 表示保护路径在两份文件中存在且保持不变，其他差异仍会列出。用 `old_sha256` 和 `new_sha256` 核对输入版本，即使叶字段相同，文件哈希仍可能因重排或填充不同而变化。
 
-需要“只能改指定字段”时使用 `--allow-change`，例如颜色差分：
+只改颜色时，把允许改值的每个 RGB 键数组指定给 `--allow-rgb`。
 
 ```powershell
-python -B "<skill-dir>/scripts/avfx_diff.py" "<job>/baseline.avfx" "<job>/candidate.avfx" --allow-change "/Ptcl[12]/Col[0]/RGB[0]/Keys[0]" --output-json "<job>/color-delta.json"
+python -B "<skill-dir>/scripts/avfx_diff.py" "<job>/baseline.avfx" "<job>/candidate.avfx" --allow-rgb "/Ptcl[12]/Col[0]/RGB[0]/Keys[0]" --output-json "<job>/color-delta.json"
 ```
 
-示例索引按当前视觉层替换；该参数可重复，使用精确序号子树，不支持通配符。指定后，任一范围外变化都会失败，允许路径需在至少一份输入中存在；与 `--protect` 同用时保护规则仍须满足。报告包含 `unexpected_changed_paths`。尽量允许具体 key 叶，不允许整个 Particle 来掩盖位置／Alpha／UV 等意外变化；新颜色值和 key 时间／插值仍需单独检查。
+示例索引按当前视觉层替换。`--allow-rgb` 要求两份文件都有该 `RGB` 曲线、唯一的 `KeyC` 和 `Keys`，键数与记录吻合且不变，逐键时间和插值不变，RGB 均为有限值。查看 `rgb_checks[].changed_keys` 核实调色值，未变化的文件也可能通过范围检查。工具不做色彩空间转换或 0–1 截断。
+
+需要放行其他字段的完整内容时用 `--allow-change`，路径须在至少一份输入中存在。两种允许规则均可重复，使用精确序号路径。规则以外的变化列入 `unexpected_changed_paths`。若另有 `--protect`，仍须满足保护要求。避免放行整个 Particle，以免掩盖被改动的位置、Alpha 或 UV。
 
 `scripts/avfx_binary.py` 是保留未知 payload 的 chunk 工具，不是完整 schema 或生成模板。需要代码编辑时可导入它，但先保证输入能够字节无损往返；手工写字段前阅读[原生结构资料](native-avfx.md)。
 
@@ -130,6 +138,15 @@ dotnet "<built-EditorProbe.dll>" --plugin-dir "<installed-plugin-version-dir>" -
 优先从**当前编辑器导出的小工作区**学习结构，再创建同格式成品。已测 `.vfxworkspace` 是 ZIP，常含 `vfx_workspace.json` 与 `VFX/`、`Tex/` 内容；元数据中的 `Docs` 和 `Tex` 是序列化 JSON 字符串，不是直接数组。它可能包含多个文档与不同依赖，不能套用案例的固定条目数。
 
 ### 选择当前权威文档
+
+先用 `scripts/audit_package.py` 读取工作区。需要确认某个游戏路径是否对应指定的外部文件时，加上 `--expect` 和这两个路径。以下第二条命令只适合预期两份数据逐字节相同的场景。
+
+```powershell
+python -B "<skill-dir>/scripts/audit_package.py" "<job>/saved.vfxworkspace" --output-json "<job>/workspace.json"
+python -B "<skill-dir>/scripts/audit_package.py" "<job>/saved.vfxworkspace" --expect "vfx/example/shine.avfx" "<job>/current.avfx"
+```
+
+报告的 `mappings` 逐项列出文档位置、启用状态、替换目标、实际 ZIP 条目和 SHA-256。`Docs` 的 `RelativeLocation` 相对 `VFX/`，`Tex` 相对 `Tex/`。工具在内存里读取映射的 AVFX，结果见 `avfx`。工作区的 `Source.Path` 仅记录，不会自动打开。检查所有映射时会列出停用文档，`--expect` 只比较启用的候选，至少一项命中且全部字节相符才通过。未指定替换目标的预览文档会有提示。报告可能含本机源路径，请留在任务目录。
 
 用户在 VFXEditor 中刚保存的工作区优先于更早的生成文件、旁边同名 AVFX 和旧验证报告。开始修改前列出工作区文档，确认选中的 enabled 文档、`RelativeLocation`、`Source.Path` 和 `Replace.Path`；直接比较包内 AVFX 与 Source 文件的哈希，存在当前导出 PMP 时也比较其嵌入 AVFX。两者不同就按用户明确选定的权威来源记录采用哪份；只有无法判断且影响结果时才询问，不静默覆盖任何一方。`Source.Path` 仍指向旧 sidecar 不证明它包含用户刚保存的修改。只验证用户选定文档时，也要保留其它文档、工作区设置和资源条目。
 

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import struct
 
-OPAQUE = {"Keys", "VDrw", "VIdx", "VEmt", "VNum", "Tex", "SdNm", "TLst", "MdNo", "MNO", "Cols", "Frms"}
+OPAQUE = {"Keys", "VDrw", "VIdx", "VEmt", "VNum", "Tex", "SdNm", "TLst", "MdNo", "MNO", "Cols", "Frms", "Clip", "Name"}
 
 @dataclass
 class Node:
@@ -82,11 +82,18 @@ def parse_sequence(data, depth=0):
     return nodes
 
 
-def load(path):
-    nodes = parse_sequence(Path(path).read_bytes())
+def parse_avfx(data):
+    """Parse the exact bytes being hashed, including an in-memory ZIP member."""
+    nodes = parse_sequence(data)
     if len(nodes) != 1 or nodes[0].tag != "AVFX":
         raise ValueError("expected one AVFX root chunk")
+    if nodes[0].children is None:
+        raise ValueError("AVFX root did not parse as a chunk container")
     return nodes[0]
+
+
+def load(path):
+    return parse_avfx(Path(path).read_bytes())
 
 
 def walk(root, prefix=""):

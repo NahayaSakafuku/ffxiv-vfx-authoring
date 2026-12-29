@@ -18,7 +18,7 @@
 
 保护：Pos／Rot／Scl、Alpha／Bri 时序、生命与相位、UV 速度、模型／纹理字节、发射关系、Binder、Scheduler／Timeline、声音及替换路径。使用明确的索引映射和允许变化字段表；不能仅检查节点数相同。
 
-可用 `avfx_diff.py --allow-change` 多次列出允许的精确子树，任何范围外的变化都失败，例如允许当前已确认粒子的 `/Ptcl[12]/Col[0]/RGB[0]/Keys[0]`。该索引只是语法示例；按当前视觉层选择。允许字段变化也不能证明新值正确，另行核对目标 RGB、有限值、键时间及其他不应改变的键分量。
+改既有 RGB 数值时，用 [`avfx_diff.py --allow-rgb`](validation-and-delivery.md#配套-python-工具) 逐条指定目标，例如 `/Ptcl[12]/Col[0]/RGB[0]/Keys[0]`。该索引仅示意语法。检查每个变色键的新旧 RGB，确认时间和插值未变。普通 `--allow-change` 会放行整段叶数据，包括其中的时间和插值。
 
 ## 共享贴图
 
@@ -28,17 +28,49 @@
 
 ## 以当前 PMP 为模板
 
-先读用户实际导出的包，检查文件列表和 `meta.json`，不要只凭 `.pmp` 扩展名猜格式。已核对的 VFXEditor PMP `FileVersion=4` 使用 ZIP，元数据中常有：
+先打开实际导出的 ZIP，检查 `meta.json` 的 `FileVersion`。v3 把默认映射写在 `default_mod.json`，各组分放在根目录的 `group_*.json`。v4 把它们合在 `meta.json`。保留当前格式，同一个包不要混放两套元数据。v4 常见字段如下。
 
 - `Identifier`、`LastWrite`、Name／Author／Description／Version 等包信息。
 - `DefaultData.Files`：游戏虚拟路径 → 包内相对路径。
 - `DefaultData.FileSwaps`、`DefaultData.Manipulations`、`Groups`。
+
+### 从成品核对替换对象
+
+从技能根目录运行以下命令。第一条检查归档和映射，第二条额外核实指定游戏路径的实际负载与本地定稿逐字节一致。
+
+```powershell
+python -B scripts/audit_package.py effect.pmp --output-json checks/package.json
+python -B scripts/audit_package.py effect.pmp --expect "vfx/example/shine.avfx" current.avfx
+```
+
+工具会读取默认映射、各组 `Options` 及 `Combining` 的 `Containers`，按实际 ZIP 条目去重审计 AVFX。每条 `mappings` 保留所在组、选项位置、游戏路径、包内文件名和 SHA-256。选项的 `enabled` 为 `null`，表示未读取玩家选择。`--expect` 可以重复，要求每个指定路径至少有一个候选，且所有候选都匹配。多配色有意共用同一游戏路径时，对照各选项的 `location` 和哈希，避免把首个匹配当成全部通过。
+
+| 报告项 | 处理方式 |
+|---|---|
+| `missing_member`、`no_active_mapping` | 前者是映射指向的包内文件缺失，后者是指定游戏路径没有可比对的映射。分别查包内相对路径和游戏路径 |
+| `unmapped_avfx` | 包内有文件但没有映射。核对是否只是保留的工作稿，需触发时检查入口 |
+| `avfx_warnings` | 一份内嵌 AVFX 带有警告。按 `member` 找到 `avfx` 中的同名文件，再看具体字段和原始提示 |
+| `external_resource` | 未找到贴图或音效的包内直连映射。按原版资源、外部依赖包或 FileSwaps 核实来源 |
+| `conditional_resource`、`overlapping_mappings` | 依赖只出现在选项中，或多个可能同时生效的映射指向不同字节。核对实际组合和覆盖顺序 |
+
+CRC、条目路径、映射和内嵌 AVFX 的结构错误会让命令返回非零。外部资源和选项提示保留在 `warnings`。默认检查列出候选，未执行 FileSwaps 链、IMC、优先级或游戏加载。
 
 ZIP 条目常用 `/`，Files 的本地相对路径可能含 `\`；验证时统一分隔符匹配，但不改用户游戏替换键。游戏替换路径、包内路径、AVFX 纹理引用路径是三套不同用途，不能互相替换。仅处理已指定文档时保留其他文件／组／操作，不把复杂包扁平化。
 
 按用户组织方式选择独立色包或一个含互斥选项的包。独立色包使用各自唯一 Identifier，避免导入时被当成同一包；默认不擅改作者、版权、操作或未知元数据。继承当前 FileVersion、替换结构和对应资源，更新时间与必要的识别名称。已有蓝色导出是用户基线时保留原件，只新增所需差分。
 
 ## 多组选项与整合包
+
+只有 `Single` 单选组或没有选项组、且不使用 `FileSwaps` 时，可以逐组合验证 `Files`。第一条适用于贴图和声音都自带的包。第二条声明一个已经单独确认由游戏或其他包提供的路径。
+
+```powershell
+python -B scripts/audit_package.py effect.pmp --check-options
+python -B scripts/audit_package.py effect.pmp --check-options --external "vfx/example/shared.atex"
+```
+
+每次选择先读取默认文件，再叠加每组的一个选项。若独立组争用同一路径且内容不同，报告 `option_conflict`。对该组合里的 AVFX 逐条查 `Tex` 和 `SdNm`，缺少映射时报告 `unresolved_resource`。按 `example` 还原一组失败选择，按 `combinations` 查看影响范围。`--external` 可重复，按完整游戏路径豁免检查，不能证明外部文件可用。清单包含已分配但可能未启用的资源，需结合实际引用判断。
+
+`option_check` 会列出总数、已检查数和失败数。默认超过 4096 个组合时停止并返回非零，可按规模调整 `--max-combinations`。遇到不支持的组或 FileSwaps 时保留普通清单，另按目标环境验证。该检查不推断优先级，不执行元数据操作，也不展开 MDL 和材质的依赖。
 
 先列出各组选项写入的游戏虚拟路径和元数据操作，再设计场景、颜色、音乐等选择器。两个组若给同一虚拟路径指定不同负载，就不能只靠组名视为独立；优先级可能覆盖其中一个选择。根据目标格式采用互斥组合，或经源码/工作样本证实的间接选择方式，不擅自假定插件支持条件映射。涉及 IMC 时，逐项验证对应模型、材质变体和 VFX 选择，不能只检查 AVFX 路径存在。
 
